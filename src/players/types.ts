@@ -1,0 +1,25 @@
+export interface PlayerState {
+  /** Playback position in seconds. */
+  pos: number;
+  playing: boolean;
+  /** Commanded playback rate. 1 = normal. */
+  rate: number;
+  /** False while the player has not yet produced a usable position. */
+  ready: boolean;
+}
+
+export interface Player {
+  readonly name: string;
+  /** Whether setRate() does anything. Kodi: no. mpv: yes. */
+  readonly supportsRate: boolean;
+
+  play(): Promise<void>;
+  pause(): Promise<void>;
+  /** Absolute seek, seconds. Should be frame-exact where the player allows it. */
+  seek(sec: number): Promise<void>;
+  setRate(rate: number): Promise<void>;
+  getState(): Promise<PlayerState>;
+  close(): Promise<void>;
+}
+
+export class NotSupported extends Error {}

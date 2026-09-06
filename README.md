@@ -1,0 +1,72 @@
+# sauna-vlc
+
+Play one movie on two screens at once, in sync: a **Nebula Mars 3** projector
+(master) and an **ASUS ZenScreen Go MB16AWP** fed by AirPlay from a MacBook
+(slave). No cables to either screen.
+
+Design and reasoning: [docs/PLAN.md](docs/PLAN.md). This is **M1**, the CLI.
+
+## How it works
+
+The Mac plays two independent roles, on two independent channels:
+
+| | channel | carries |
+|---|---|---|
+| **bytes** | plain HTTP on :8099, range requests | the movie, *pulled* on demand by the projector |
+| **control** | Kodi JSON-RPC on the projector | open / seek / play / pause, and position readback |
+
+The projector decodes for itself, so it reports its **renderer's** clock — the
+only position measurement a control loop can honestly use. A muted local `mpv`,
+fullscreen on the AirPlay'd monitor, is steered to match it by a PI loop on
+playback rate. The master free-runs and is never corrected.
+
+Audio comes from the projector only. Two audio sources 20 ms apart comb-filter
+and sound broken; two *video* sources 100 ms apart are nearly invisible.
+
+## Setup
+
+```bash
+brew install mpv
+npm install
+```
+
+On the Mars 3, install **Kodi** from the Play Store, then enable
+Settings → Services → Control → *Allow remote control via HTTP* (port 8080).
+
+Then check it answers:
+
+```bash
+npm run sauna -- probe --kodi 192.168.2.50
+```
+
+## Use
+
+```bash
+npm run sauna -- play ~/Movies/film.mkv --kodi 192.168.2.50 --screen 1
+```
+
+`--screen` is the mpv fullscreen display index — `1` is typically the AirPlay'd
+ASUS, `0` the built-in panel. Add `--windowed` while developing.
+
+Keys: `space` pause both · `←`/`→` offset ∓10 ms · `,`/`.` offset ∓100 ms ·
+`r` hard resync · `q` quit.
+
+The status line shows live drift, and every run writes a CSV to `logs/` for
+tuning.
+
+## Calibration
+
+AirPlay adds a large, roughly constant latency the software cannot see from the
+inside. Once, per setup: play anything, watch both screens, and hold `→` until
+they match. That offset is the number to remember.
+
+## Without hardware
+
+```bash
+npm run sauna -- sim --skew 40 --latency 30 --seconds 90
+```
+
+Runs the controller against two simulated players. Gains are sweepable with
+`--kp`, `--ki`, `--deadband`; noise with `--latency`, `--jitter`, `--quantize`.
+This is how the current gains were chosen and how a broken earlier design was
+caught.

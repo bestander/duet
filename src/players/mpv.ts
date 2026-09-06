@@ -1,0 +1,193 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { connect, type Socket } from 'node:net';
+import { unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { sleep } from '../clock.js';
+import type { Player, PlayerState } from './types.js';
+
+export interface MpvOptions {
+  /** Local file path or URL. Local paths avoid a needless network hop. */
+  source: string;
+  /** Display index for fullscreen. 0 = built-in, 1 = the AirPlay'd ASUS. */
+  screen?: number;
+  startAt?: number;
+  /** The slave is muted: two audio sources at 20ms offset comb-filter badly. */
+  audio?: boolean;
+  fullscreen?: boolean;
+  binary?: string;
+}
+
+/**
+ * The slave player.
+ *
+ * mpv earns this role over VLC because it reports the displayed frame's PTS
+ * (not whole seconds), seeks frame-exact rather than to the nearest keyframe,
+ * and accepts an arbitrary float `speed`. All fine sync correction happens
+ * here; the master is never touched after start.
+ */
+export class MpvPlayer implements Player {
+  readonly name = 'mpv';
+  readonly supportsRate = true;
+
+  private proc?: ChildProcess;
+  private sock?: Socket;
+  private nextId = 1;
+  private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  private buf = '';
+  private sockPath: string;
+  private commandedRate = 1;
+  private closed = false;
+
+  constructor(private opts: MpvOptions) {
+    this.sockPath = join(tmpdir(), `sauna-mpv-${process.pid}-${Date.now()}.sock`);
+  }
+
+  async start(): Promise<void> {
+    const o = this.opts;
+    const args = [
+      `--input-ipc-server=${this.sockPath}`,
+      '--idle=no',
+      '--force-window=yes',
+      '--keep-open=yes',
+      '--pause=yes',
+      `--start=${o.startAt ?? 0}`,
+      '--hwdec=videotoolbox',
+      '--video-sync=display-resample',
+      '--osc=no',
+      '--no-osd-bar',
+      '--no-input-default-bindings',
+      '--no-terminal',
+    ];
+    if (o.audio === false || o.audio === undefined) args.push('--no-audio');
+    if (o.fullscreen !== false) {
+      args.push('--fullscreen=yes');
+      if (o.screen !== undefined) args.push(`--fs-screen=${o.screen}`, `--screen=${o.screen}`);
+    }
+    args.push('--', o.source);
+
+    this.proc = spawn(o.binary ?? 'mpv', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    this.proc.stderr?.on('data', (d: Buffer) => { stderr += d.toString(); });
+    this.proc.on('exit', (code) => {
+      if (!this.closed && code !== 0) {
+        console.error(`\n[mpv] exited with code ${code}${stderr ? `:\n${stderr.trim()}` : ''}`);
+      }
+      this.failAllPending(new Error('mpv exited'));
+    });
+    this.proc.on('error', (e) => {
+      this.failAllPending(new Error(`failed to launch mpv: ${e.message} -- is it installed? (brew install mpv)`));
+    });
+
+    await this.connectSocket();
+  }
+
+  private async connectSocket(): Promise<void> {
+    // mpv creates the socket a beat after launch; retry rather than racing it.
+    const deadline = Date.now() + 8000;
+    let lastErr: Error | undefined;
+    while (Date.now() < deadline) {
+      if (this.proc?.exitCode !== null && this.proc?.exitCode !== undefined) {
+        throw new Error(`mpv exited before the IPC socket appeared (code ${this.proc.exitCode})`);
+      }
+      try {
+        this.sock = await new Promise<Socket>((resolve, reject) => {
+          const s = connect(this.sockPath);
+          s.once('connect', () => resolve(s));
+          s.once('error', reject);
+        });
+        this.sock.on('data', (d: Buffer) => this.onData(d));
+        this.sock.on('error', () => {});
+        this.sock.on('close', () => this.failAllPending(new Error('mpv IPC closed')));
+        return;
+      } catch (e) {
+        lastErr = e as Error;
+        await sleep(0.15);
+      }
+    }
+    throw new Error(`could not connect to mpv IPC: ${lastErr?.message ?? 'timeout'}`);
+  }
+
+  private onData(chunk: Buffer): void {
+    this.buf += chunk.toString('utf8');
+    let idx: number;
+    while ((idx = this.buf.indexOf('\n')) >= 0) {
+      const line = this.buf.slice(0, idx).trim();
+      this.buf = this.buf.slice(idx + 1);
+      if (!line) continue;
+      let msg: { request_id?: number; error?: string; data?: unknown; event?: string };
+      try { msg = JSON.parse(line); } catch { continue; }
+      if (msg.event !== undefined) continue; // async events -- unused in M1
+      const id = msg.request_id;
+      if (id === undefined) continue;
+      const waiter = this.pending.get(id);
+      if (!waiter) continue;
+      this.pending.delete(id);
+      if (msg.error && msg.error !== 'success') waiter.reject(new Error(`mpv: ${msg.error}`));
+      else waiter.resolve(msg.data);
+    }
+  }
+
+  private failAllPending(err: Error): void {
+    for (const [, w] of this.pending) w.reject(err);
+    this.pending.clear();
+  }
+
+  private command(cmd: unknown[]): Promise<unknown> {
+    const sock = this.sock;
+    if (!sock || sock.destroyed) return Promise.reject(new Error('mpv IPC not connected'));
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      sock.write(JSON.stringify({ command: cmd, request_id: id }) + '\n', (e) => {
+        if (e) { this.pending.delete(id); reject(e); }
+      });
+      setTimeout(() => {
+        if (this.pending.delete(id)) reject(new Error(`mpv command timed out: ${JSON.stringify(cmd)}`));
+      }, 3000);
+    });
+  }
+
+  private get_(prop: string): Promise<unknown> { return this.command(['get_property', prop]); }
+  private set_(prop: string, value: unknown): Promise<unknown> { return this.command(['set_property', prop, value]); }
+
+  async play(): Promise<void> { await this.set_('pause', false); }
+  async pause(): Promise<void> { await this.set_('pause', true); }
+
+  async seek(sec: number): Promise<void> {
+    // absolute+exact: decode to the precise frame rather than the nearest keyframe.
+    await this.command(['seek', sec, 'absolute+exact']);
+  }
+
+  async setRate(rate: number): Promise<void> {
+    this.commandedRate = rate;
+    await this.set_('speed', rate);
+  }
+
+  async getState(): Promise<PlayerState> {
+    const [posRaw, pausedRaw, speedRaw] = await Promise.all([
+      this.get_('time-pos').catch(() => null),
+      this.get_('pause').catch(() => true),
+      this.get_('speed').catch(() => this.commandedRate),
+    ]);
+    const pos = typeof posRaw === 'number' ? posRaw : NaN;
+    const rate = typeof speedRaw === 'number' ? speedRaw : this.commandedRate;
+    return {
+      pos,
+      playing: pausedRaw === false,
+      rate,
+      ready: Number.isFinite(pos),
+    };
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    try { await this.command(['quit']); } catch { /* already gone */ }
+    this.sock?.destroy();
+    if (this.proc && this.proc.exitCode === null) {
+      await sleep(0.2);
+      if (this.proc.exitCode === null) this.proc.kill('SIGTERM');
+    }
+    try { unlinkSync(this.sockPath); } catch { /* fine */ }
+  }
+}

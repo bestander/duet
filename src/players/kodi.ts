@@ -1,0 +1,156 @@
+import type { Player, PlayerState } from './types.js';
+import { sleep } from '../clock.js';
+
+export interface KodiOptions {
+  host: string;
+  port?: number;
+  username?: string;
+  password?: string;
+}
+
+interface KodiTime { hours: number; minutes: number; seconds: number; milliseconds: number }
+
+const toSec = (t: KodiTime): number =>
+  t.hours * 3600 + t.minutes * 60 + t.seconds + t.milliseconds / 1000;
+
+function toKodiTime(sec: number): KodiTime {
+  const clamped = Math.max(0, sec);
+  const whole = Math.floor(clamped);
+  return {
+    hours: Math.floor(whole / 3600),
+    minutes: Math.floor((whole % 3600) / 60),
+    seconds: whole % 60,
+    milliseconds: Math.round((clamped - whole) * 1000),
+  };
+}
+
+/**
+ * The master player, running on the Nebula Mars 3.
+ *
+ * Kodi is used rather than the Chromecast default receiver because the latter
+ * cannot play Matroska at all, and rather than VLC-for-Android because Kodi
+ * exposes a real documented control API with millisecond position resolution.
+ *
+ * Note it has no usable fine rate control (Player.SetSpeed takes integers,
+ * SetTempo moves in 0.1 steps), which is exactly why the master free-runs and
+ * the slave absorbs every correction.
+ */
+export class KodiPlayer implements Player {
+  readonly name = 'kodi';
+  readonly supportsRate = false;
+
+  private endpoint: string;
+  private auth?: string;
+  private nextId = 1;
+  private playerId: number | null = null;
+
+  constructor(opts: KodiOptions) {
+    this.endpoint = `http://${opts.host}:${opts.port ?? 8080}/jsonrpc`;
+    if (opts.username) {
+      this.auth = 'Basic ' + Buffer.from(`${opts.username}:${opts.password ?? ''}`).toString('base64');
+    }
+  }
+
+  async rpc<T = unknown>(method: string, params?: Record<string, unknown>, timeoutMs = 4000): Promise<T> {
+    const body = JSON.stringify({ jsonrpc: '2.0', id: this.nextId++, method, params: params ?? {} });
+    const res = await fetch(this.endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(this.auth ? { Authorization: this.auth } : {}),
+      },
+      body,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) {
+      if (res.status === 401) {
+        throw new Error('Kodi rejected the request (401) -- set --kodi-user/--kodi-pass, or turn off auth in Kodi.');
+      }
+      throw new Error(`Kodi HTTP ${res.status} for ${method}`);
+    }
+    const json = (await res.json()) as { result?: T; error?: { message: string; code: number } };
+    if (json.error) throw new Error(`Kodi ${method}: ${json.error.message} (${json.error.code})`);
+    return json.result as T;
+  }
+
+  async ping(): Promise<string> {
+    const r = await this.rpc<{ version: { major: number; minor: number } }>('Application.GetProperties', {
+      properties: ['version', 'name'],
+    });
+    return `Kodi ${r.version.major}.${r.version.minor}`;
+  }
+
+  private async activePlayerId(): Promise<number | null> {
+    const players = await this.rpc<Array<{ playerid: number; type: string }>>('Player.GetActivePlayers');
+    const video = players.find((p) => p.type === 'video') ?? players[0];
+    this.playerId = video?.playerid ?? null;
+    return this.playerId;
+  }
+
+  /** Hand Kodi the URL and let it do the pulling. This is the whole "push" step. */
+  async open(url: string, startAt = 0): Promise<void> {
+    await this.rpc('Player.Open', { item: { file: url } });
+    // Kodi needs a moment to spin up a player before it will answer about it.
+    const deadline = Date.now() + 20000;
+    while (Date.now() < deadline) {
+      if ((await this.activePlayerId()) !== null) {
+        if (startAt > 0) await this.seek(startAt);
+        return;
+      }
+      await sleep(0.25);
+    }
+    throw new Error('Kodi opened the URL but never reported an active player -- can it reach the media server?');
+  }
+
+  private async id(): Promise<number> {
+    if (this.playerId !== null) return this.playerId;
+    const id = await this.activePlayerId();
+    if (id === null) throw new Error('no active Kodi player');
+    return id;
+  }
+
+  async play(): Promise<void> {
+    await this.rpc('Player.PlayPause', { playerid: await this.id(), play: true });
+  }
+
+  async pause(): Promise<void> {
+    await this.rpc('Player.PlayPause', { playerid: await this.id(), play: false });
+  }
+
+  async seek(sec: number): Promise<void> {
+    await this.rpc('Player.Seek', { playerid: await this.id(), value: { time: toKodiTime(sec) } });
+  }
+
+  async setRate(): Promise<void> {
+    // Deliberately a no-op: Kodi cannot do fine rate control, and the master
+    // must free-run anyway. Throwing here would just make callers special-case it.
+  }
+
+  async getState(): Promise<PlayerState> {
+    let id: number;
+    try {
+      id = await this.id();
+    } catch {
+      return { pos: NaN, playing: false, rate: 0, ready: false };
+    }
+    try {
+      const r = await this.rpc<{ time: KodiTime; speed: number; totaltime: KodiTime }>('Player.GetProperties', {
+        playerid: id,
+        properties: ['time', 'speed', 'totaltime'],
+      });
+      return { pos: toSec(r.time), playing: r.speed !== 0, rate: r.speed, ready: true };
+    } catch (e) {
+      // Playback ended or the player went away; force a re-lookup next poll.
+      this.playerId = null;
+      throw e;
+    }
+  }
+
+  async stop(): Promise<void> {
+    try { await this.rpc('Player.Stop', { playerid: await this.id() }); } catch { /* already stopped */ }
+  }
+
+  async close(): Promise<void> {
+    await this.stop();
+  }
+}
