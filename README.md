@@ -39,10 +39,12 @@ Then find the projector and check what is listening:
 npm run sauna -- discover
 ```
 
-It browses Bonjour for the projector (it advertises Chromecast as `md=D2333`)
-and reports which control ports actually answer. The projector's IP is
-DHCP-assigned and its wifi MAC is randomised, so prefer this over an address
-written down once.
+It sweeps the subnet for the ports that matter, cross-references Bonjour for
+friendly names, then re-probes each host it found to confirm. Both halves are
+needed: mDNS responses are bursty and some receivers never advertise the service
+they are actually running, while a port sweep knows addresses but not names.
+Everything here is DHCP-assigned and the wifi MACs are randomised, so discover
+rather than hardcode.
 
 ```bash
 npm run sauna -- probe --kodi 192.168.1.74

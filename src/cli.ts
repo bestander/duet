@@ -8,7 +8,8 @@ import { FakePlayer } from './players/fake.js';
 import { Session } from './session.js';
 import { DEFAULTS } from './sync/controller.js';
 import { sleep } from './clock.js';
-import { browse, resolve as resolveSvc, probePort, type Service } from './discover.js';
+import { browse, resolve as resolveSvc, probePort, scanSubnet, classify, SIGNATURE_PORTS, type Host } from './discover.js';
+import { lanIp } from './net.js';
 
 interface Args { _: string[]; [k: string]: string | boolean | string[] }
 
@@ -131,43 +132,90 @@ async function probe(args: Args): Promise<void> {
 }
 
 async function discover(): Promise<void> {
-  console.log('Browsing Bonjour (about 15s) ...\n');
+  console.log('Scanning the network (about 20s) ...\n');
 
-  const [castNames, airplayNames, kodiNames] = await Promise.all([
-    browse('_googlecast._tcp'),
-    browse('_airplay._tcp'),
-    browse('_xbmc-jsonrpc-h._tcp'),
+  // mDNS for names, a port sweep for truth. Neither alone is reliable: mDNS is
+  // bursty and some receivers do not advertise what they run, while a port
+  // sweep knows addresses but not friendly names.
+  // Sequenced deliberately: running the sweep alongside the dns-sd subprocesses
+  // made it come back empty. The sweep is fast, so there is nothing to gain.
+  const selfIp = lanIp();
+  let scan = await scanSubnet();
+  if (scan.size === 0) scan = await scanSubnet(undefined, { concurrency: 64, timeoutMs: 1500 });
+  const [castNames, airplayNames] = await Promise.all([
+    browse('_googlecast._tcp', 8),
+    browse('_airplay._tcp', 8),
   ]);
 
-  const casts = await Promise.all(castNames.map((n) => resolveSvc(n, '_googlecast._tcp')));
-  const airplays = await Promise.all(airplayNames.map((n) => resolveSvc(n, '_airplay._tcp')));
+  const hosts = new Map<string, Host>();
+  for (const [ip, ports] of scan) hosts.set(ip, { ip, ports });
 
-  console.log('Chromecast devices (the projector should be here):');
-  if (casts.length === 0) console.log('  none found');
-  for (const c of casts) {
-    const label = c.txt.fn ?? c.name;
-    const model = c.txt.md ? ` [${c.txt.md}${c.txt.md === 'D2333' ? ' = Nebula Mars 3' : ''}]` : '';
-    console.log(`  ${label}${model}`);
-    console.log(`    ${c.ip ?? c.host ?? 'unresolved'}`);
-    if (c.ip) {
-      const checks: Array<[number, string]> = [[8009, 'cast'], [8080, 'kodi-http'], [9090, 'kodi-rpc']];
-      const open = await Promise.all(checks.map(async ([p, n]) => [n, p, await probePort(c.ip!, p)] as const));
-      console.log('    ' + open.map(([n, p, o]) => `${n}:${p} ${o ? 'OPEN' : 'closed'}`).join('  '));
-      if (open.find(([, p]) => p === 8080)?.[2]) {
-        console.log(`    -> ready:  sauna play <file> --kodi ${c.ip}`);
-      } else if (open.find(([, p]) => p === 8009)?.[2]) {
-        console.log('    -> reachable, but Kodi is not listening. Open Kodi on the device and');
-        console.log('       enable Settings > Services > Control > remote control via HTTP.');
-      }
+  for (const [names, type] of [[castNames, '_googlecast._tcp'], [airplayNames, '_airplay._tcp']] as const) {
+    for (const name of names) {
+      const svc = await resolveSvc(name, type, 4);
+      // Our own machine advertises AirPlay too, and resolves to loopback.
+      if (!svc.ip || svc.ip.startsWith('127.') || svc.ip === selfIp) continue;
+      const h = hosts.get(svc.ip) ?? { ip: svc.ip, ports: new Set<number>() };
+      h.name = name;
+      h.model ??= svc.txt.md;
+      h.friendly ??= svc.txt.fn;
+      hosts.set(svc.ip, h);
     }
   }
 
-  console.log('\nAirPlay receivers (the ASUS should appear when it is awake):');
-  if (airplays.length === 0) console.log('  none found');
-  for (const a of airplays) console.log(`  ${a.name}  ${a.ip ?? a.host ?? ''}`);
+  // The broad sweep is fast but lossy -- a single 700ms probe across 1000 targets
+  // drops hosts intermittently. Re-probe just the handful we found, patiently,
+  // so the reported port state is trustworthy.
+  await Promise.all(
+    [...hosts.values()].map(async (h) => {
+      const results = await Promise.all(
+        Object.values(SIGNATURE_PORTS).map(async (p) => [p, await probePort(h.ip, p, 2000)] as const),
+      );
+      h.ports = new Set(results.filter(([, open]) => open).map(([p]) => p));
+    }),
+  );
 
-  console.log('\nKodi advertising JSON-RPC over HTTP:');
-  console.log(kodiNames.length ? kodiNames.map((n) => `  ${n}`).join('\n') : '  none -- Kodi\'s web server is off or Kodi is not running');
+  const byRole = { projector: [] as Host[], 'airplay-receiver': [] as Host[], kodi: [] as Host[], unknown: [] as Host[] };
+  for (const h of hosts.values()) byRole[classify(h)].push(h);
+
+  const portList = (h: Host): string =>
+    Object.entries(SIGNATURE_PORTS)
+      .map(([n, p]) => `${n}:${p} ${h.ports.has(p) ? 'OPEN' : '-'}`)
+      .join('  ');
+
+  console.log('Projector:');
+  if (byRole.projector.length === 0) console.log('  not found');
+  for (const h of byRole.projector) {
+    const model = h.model === 'D2333' ? ' [Nebula Mars 3]' : h.model ? ` [${h.model}]` : '';
+    console.log(`  ${h.friendly ?? h.name ?? h.ip}${model}`);
+    console.log(`    ${h.ip}`);
+    console.log(`    ${portList(h)}`);
+    if (h.ports.has(SIGNATURE_PORTS.kodiHttp)) {
+      console.log(`    ready:  npm run sauna -- play <file> --kodi ${h.ip}`);
+    } else {
+      console.log('    Kodi is not listening. Open Kodi on the projector, raise the settings');
+      console.log('    level to Standard, and enable Settings > Services > Control.');
+    }
+  }
+
+  console.log('\nAirPlay receivers:');
+  if (byRole['airplay-receiver'].length === 0) console.log('  none found');
+  for (const h of byRole['airplay-receiver']) {
+    console.log(`  ${h.friendly ?? h.name ?? h.ip}`);
+    console.log(`    ${h.ip}`);
+    console.log(`    ${portList(h)}`);
+    if (!h.name) {
+      // Ports open but nothing on Bonjour: macOS will not offer it as a target.
+      console.log('    Serving AirPlay, but not advertising _airplay._tcp on this network,');
+      console.log('    so macOS will not list it in Screen Mirroring. Check the receiver\'s');
+      console.log('    default mode setting (AirPlay vs Miracast).');
+    }
+  }
+
+  if (byRole.unknown.length > 0) {
+    console.log('\nOther hosts with interesting ports:');
+    for (const h of byRole.unknown) console.log(`  ${h.ip}  ${portList(h)}`);
+  }
 }
 
 async function sim(args: Args): Promise<void> {

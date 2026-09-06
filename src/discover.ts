@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createConnection } from 'node:net';
+import { lanIp } from './net.js';
 
 /**
  * Thin wrapper over macOS `dns-sd`. Bonjour is how the projector is actually
@@ -81,4 +82,72 @@ export function probePort(ip: string, port: number, timeoutMs = 1500): Promise<b
     sock.once('timeout', () => done(false));
     sock.once('error', () => done(false));
   });
+}
+
+/** Ports that identify what a device is willing to do for us. */
+export const SIGNATURE_PORTS = {
+  cast: 8009,
+  airplayHttp: 7000,
+  airplayVideo: 7100,
+  kodiHttp: 8080,
+} as const;
+
+export interface Host {
+  ip: string;
+  ports: Set<number>;
+  /** Bonjour instance name, when mDNS was willing to say. */
+  name?: string;
+  model?: string;
+  friendly?: string;
+}
+
+export type Role = 'projector' | 'airplay-receiver' | 'kodi' | 'unknown';
+
+export function classify(h: Host): Role {
+  if (h.model === 'D2333' || (h.name ?? '').startsWith('D2333-')) return 'projector';
+  if (h.ports.has(SIGNATURE_PORTS.airplayVideo) || h.ports.has(SIGNATURE_PORTS.airplayHttp)) return 'airplay-receiver';
+  if (h.ports.has(SIGNATURE_PORTS.kodiHttp)) return 'kodi';
+  if (h.ports.has(SIGNATURE_PORTS.cast)) return 'projector';
+  return 'unknown';
+}
+
+/**
+ * Sweep the local /24 for the ports we care about.
+ *
+ * mDNS alone is not dependable here: responses are bursty, so a device can be
+ * missing from one browse and present in the next, and some receivers (the
+ * EZCast module in the ASUS, for one) never advertise the service they are
+ * actually running. A direct connect is slower but it does not lie.
+ */
+export async function scanSubnet(
+  ports: number[] = Object.values(SIGNATURE_PORTS),
+  opts: { concurrency?: number; timeoutMs?: number; base?: string } = {},
+): Promise<Map<string, Set<number>>> {
+  const me = opts.base ?? lanIp();
+  const prefix = me.split('.').slice(0, 3).join('.');
+  const jobs: Array<[string, number]> = [];
+  for (let i = 1; i < 255; i++) {
+    const ip = `${prefix}.${i}`;
+    if (ip === me) continue;
+    for (const p of ports) jobs.push([ip, p]);
+  }
+
+  const found = new Map<string, Set<number>>();
+  const concurrency = opts.concurrency ?? 128;
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const i = next++;
+      const job = jobs[i];
+      if (!job) return;
+      const [ip, port] = job;
+      if (await probePort(ip, port, opts.timeoutMs ?? 700)) {
+        let set = found.get(ip);
+        if (!set) { set = new Set(); found.set(ip, set); }
+        set.add(port);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, worker));
+  return found;
 }
