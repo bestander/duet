@@ -11,6 +11,7 @@ import { sleep } from './clock.js';
 import { browse, resolve as resolveSvc, probePort, scanSubnet, classify, SIGNATURE_PORTS, type Host } from './discover.js';
 import { lanIp } from './net.js';
 import { listDisplays, describeDisplays, AIRPLAY_HELP } from './displays.js';
+import { captureAirPlayStats, formatAirPlayStats } from './airplay.js';
 
 interface Args { _: string[]; [k: string]: string | boolean | string[] }
 
@@ -50,6 +51,7 @@ sauna -- synchronized dual-screen playback
       --port <n>           media server port            (default 8099)
       --poll-hz <n>        master poll rate             (default 8)
       --seconds <n>        stop after n seconds (for bounded test runs)
+      --airplay-stats      report macOS AirPlay frame stats when the run ends
       --slave-audio        do not mute the slave (you almost never want this)
       --windowed           do not fullscreen the slave (handy while developing)
       --no-log             skip the CSV drift log
@@ -62,6 +64,10 @@ sauna -- synchronized dual-screen playback
       Play only the local slave on a chosen display and report frame health.
       Isolates the AirPlay path from the sync loop, and compares frame-timing
       modes so judder can be told apart from real dropped frames.
+
+  sauna airplay-stats [--seconds <n>]
+      Read macOS's own AirPlay pipeline counters, which separate encoder stalls
+      from transport back-pressure. Run it while something is mirroring.
 
   sauna displays
       List the displays macOS currently has, with the --screen index for each.
@@ -92,6 +98,7 @@ async function main(): Promise<void> {
 
   if (cmd === 'discover') return discover();
   if (cmd === 'displays') return displays();
+  if (cmd === 'airplay-stats') return airplayStats(args);
   if (cmd === 'screentest') return screentest(args);
   if (cmd === 'probe') return probe(args);
   if (cmd === 'sim') return sim(args);
@@ -155,6 +162,14 @@ async function probe(args: Args): Promise<void> {
   const players = await kodi.rpc<Array<{ playerid: number; type: string }>>('Player.GetActivePlayers');
   console.log(`  active players: ${players.length ? JSON.stringify(players) : 'none'}`);
   console.log('  OK -- JSON-RPC is reachable.');
+}
+
+async function airplayStats(args: Args): Promise<void> {
+  const seconds = num(args.seconds, 25);
+  console.log(`Watching the AirPlay pipeline for ${seconds}s ...\n`);
+  const cap = captureAirPlayStats(seconds + 2);
+  await sleep(seconds);
+  console.log(formatAirPlayStats(await cap.stop()));
 }
 
 async function screentest(args: Args): Promise<void> {
@@ -460,6 +475,9 @@ async function play(args: Args): Promise<void> {
   });
 
   console.log(`\nBoth loaded and paused. Starting playback.${logPath ? `\nDrift log: ${logPath}` : ''}\n`);
+  // Capturing during the real session matters: measuring the mirror on its own
+  // misses the contention with the projector's stream on the same radio.
+  const airplay = args['airplay-stats'] === true ? captureAirPlayStats(0) : undefined;
   await sleep(0.5);
   await session.playBoth();
 
@@ -478,6 +496,10 @@ async function play(args: Args): Promise<void> {
   await session.run();
   if (session.stopReason) console.log(`\n${session.stopReason}`);
   await cleanup();
+  if (airplay) {
+    console.log('\nAirPlay pipeline during this session:');
+    console.log(formatAirPlayStats(await airplay.stop()));
+  }
 }
 
 function setupKeys(session: Session, cleanup: () => Promise<void>): void {

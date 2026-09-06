@@ -103,6 +103,28 @@ On real hardware (Mars 3 + Kodi 21.2 as master, muted local mpv as slave, 5GHz,
 0.60-0.89x real time with 530 ms JSON-RPC latency; the same code on 802.11ac
 gave 0.9988x and 8 ms.
 
+## Diagnosing stutter on the AirPlay screen
+
+Three different faults look identical to the eye. Measure rather than guess:
+
+```bash
+npm run sauna -- screentest <file> --screen 1     # mpv's own frame counters
+npm run sauna -- airplay-stats --seconds 25       # macOS AirPlay pipeline
+npm run sauna -- play <file> --kodi <host> --screen 1 --airplay-stats
+```
+
+`screentest` only sees as far as the macOS compositor. `airplay-stats` reads
+macOS's own mirroring counters, which separate encoder stalls (`EncDrops`,
+`EncQDrops` — the Mac is too slow) from sink overflow (`SinkODrops` — the
+wireless link or the receiver is too slow). The third form measures during a
+real session, which is the only time the mirror and the projector's stream
+contend for the same radio.
+
+If both report zero, what you are seeing is 3:2 pulldown judder: 23.976fps
+content on a 60Hz display, most visible on slow pans. It is inherent, the
+projector has it too, and no mpv setting removes it — `--interpolation` would,
+but it requires the `display-sync` modes that silently break `speed`.
+
 ## Calibration
 
 AirPlay adds a large, roughly constant latency the software cannot see from the
