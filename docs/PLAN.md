@@ -176,6 +176,30 @@ The last row is why the projector-side player must report milliseconds. It rules
 out both the Chromecast default receiver and DLNA's `GetPositionInfo` on
 accuracy grounds alone, independent of the Matroska problem.
 
+**Measured on the real hardware** (Mars 3 running Kodi 21.2 as master, muted
+local mpv as slave, 5GHz, 8Hz polling, 150s run):
+
+| | |
+|---|---|
+| mean \|error\| after convergence | **18.8 ms** |
+| within 25 ms | **93%** of samples |
+| within 40 ms | **100%** of samples |
+| time to converge | ~25 s |
+
+Two hardware findings that the simulator could not have produced:
+
+1. **`--video-sync=display-resample` silently disables rate control.** It slaves
+   playback to the display's refresh clock: commanded 1.008 and commanded 0.992
+   both measured 1.0009 actual. The correction mechanism the whole design rests
+   on did nothing. mpv's default `audio` mode tracks commanded speed to within
+   0.1 ms/s. Measure the actual rate by regression, not by differencing two
+   positions -- mpv reports the displayed frame's PTS, quantised to 41.7 ms at
+   23.976fps, which swamps a short two-point measurement.
+2. **The 2.4GHz band cannot carry this at all.** On 802.11n/20MHz/channel 1
+   (14 Mbps tx rate) the projector played at 0.60-0.89x real time with 530 ms
+   median RPC latency. On 802.11ac/80MHz/5GHz (234 Mbps) the same code gave
+   0.9988x and 8 ms. 5GHz is a hard requirement, not a nicety.
+
 **These numbers describe the control loop, not the picture.** The simulator's
 slave is a perfect mpv; it does not model the AirPlay mirror to the ASUS, which
 sits *downstream* of mpv and is therefore invisible to the loop. That jitter is

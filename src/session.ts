@@ -37,6 +37,10 @@ export class Session {
   private holdUntil = 0;
   private offset: number;
   private lastSummary?: TickSummary;
+  /** What we last asked for, so an external stop is distinguishable from our own pause. */
+  private intendedPlaying = false;
+  private masterIdleSince = 0;
+  private endReason?: string;
 
   constructor(private o: SessionOptions) {
     this.offset = (o.offsetMs ?? 0) / 1000;
@@ -46,7 +50,8 @@ export class Session {
       this.log = createWriteStream(o.logPath, { flags: 'a' });
       this.log.write(
         't,master_pos,slave_pos,error_ms,offset_ms,master_rate,slave_rate,' +
-        'standing_rate,commanded_rate,master_rms,slave_rms,action,reason\n',
+        'standing_rate,commanded_rate,master_rms,slave_rms,' +
+        'master_reported_rate,slave_reported_rate,action,reason\n',
       );
     }
   }
@@ -58,25 +63,30 @@ export class Session {
   nudgeOffsetMs(delta: number): void { this.offset += delta / 1000; }
 
   /** Poll one player, timestamping either side so the reply can be de-latencied. */
-  private async sample(player: Player, est: Estimator): Promise<{ playing: boolean; ready: boolean } | null> {
+  private async sample(player: Player, est: Estimator): Promise<{ playing: boolean; ready: boolean; rate: number } | null> {
     const t0 = now();
     try {
       const st = await player.getState();
       const t1 = now();
       // Assume symmetric RTT: the position was true about halfway through.
       if (st.ready && Number.isFinite(st.pos)) est.add({ wall: (t0 + t1) / 2, pos: st.pos });
-      return { playing: st.playing, ready: st.ready };
+      return { playing: st.playing, ready: st.ready, rate: st.rate };
     } catch {
       return null;
     }
   }
 
+  get stopReason(): string | undefined { return this.endReason; }
+
   async pauseBoth(): Promise<void> {
+    this.intendedPlaying = false;
     this.holdUntil = now() + 1;
     await Promise.allSettled([this.o.master.pause(), this.o.slave.pause()]);
   }
 
   async playBoth(): Promise<void> {
+    this.intendedPlaying = true;
+    this.masterIdleSince = 0;
     await Promise.allSettled([this.o.master.play(), this.o.slave.play()]);
     this.masterEst.reset();
     this.slaveEst.reset();
@@ -117,6 +127,20 @@ export class Session {
         this.sample(this.o.slave, this.slaveEst),
       ]);
 
+      // End of media, or someone stopped playback on the device. Without this
+      // the master's position resets to 0 while the slave plays on, and the
+      // controller faithfully reports a growing multi-second "error".
+      if (this.intendedPlaying && m && !m.playing) {
+        if (this.masterIdleSince === 0) this.masterIdleSince = tick;
+        else if (tick - this.masterIdleSince > 2) {
+          this.endReason = 'master stopped (end of media, or stopped on the device)';
+          this.running = false;
+          break;
+        }
+      } else if (m?.playing) {
+        this.masterIdleSince = 0;
+      }
+
       const mf = this.masterEst.fit();
       const sf = this.slaveEst.fit();
       let action: Action = { type: 'none', reason: 'warming up' };
@@ -154,7 +178,9 @@ export class Session {
       this.lastSummary = summary;
       this.o.onTick?.(summary);
 
-      if (this.log && mf && sf) {
+      // Rows recorded while the master is not playing describe nothing: its
+      // position is stale or reset, so the "error" is an artefact.
+      if (this.log && mf && sf && m?.playing) {
         this.log.write(
           [
             (tick - this.t0).toFixed(3),
@@ -168,6 +194,8 @@ export class Session {
             st.commandedRate.toFixed(5),
             mf.rms.toFixed(4),
             sf.rms.toFixed(4),
+            (m?.rate ?? NaN).toFixed(3),
+            (s?.rate ?? NaN).toFixed(3),
             action.type,
             JSON.stringify(action.reason),
           ].join(',') + '\n',

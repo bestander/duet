@@ -116,6 +116,12 @@ export class SyncController {
       this.steering = false;
       return { type: 'none', reason: 'buffering' };
     }
+    // Someone is holding fast-forward on the projector remote. Chasing it means
+    // a seek per poll; wait for it to settle and catch up in one jump.
+    if (Math.abs(t.master.rate - 1) > 0.25) {
+      this.steering = false;
+      return { type: 'none', reason: `master scrubbing (${t.master.rate.toFixed(1)}x)` };
+    }
     if (t.master.rms > cfg.maxRms || t.slave.rms > cfg.maxRms) {
       return { type: 'none', reason: 'noisy fit' };
     }

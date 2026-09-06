@@ -57,7 +57,12 @@ export class MpvPlayer implements Player {
       '--pause=yes',
       `--start=${o.startAt ?? 0}`,
       '--hwdec=videotoolbox',
-      '--video-sync=display-resample',
+      // NOT display-resample. That mode slaves playback to the display's
+      // refresh clock and ignores `speed` outright -- measured 1.0009 actual
+      // for both 1.008 and 0.992 commanded, i.e. the rate control this whole
+      // design depends on silently does nothing. mpv's default tracks
+      // commanded speed to within 0.1 ms/s.
+      '--video-sync=audio',
       '--osc=no',
       '--no-osd-bar',
       '--no-input-default-bindings',

@@ -79,6 +79,16 @@ Keys: `space` pause both · `←`/`→` offset ∓10 ms · `,`/`.` offset ∓100
 The status line shows live drift, and every run writes a CSV to `logs/` for
 tuning.
 
+## Measured
+
+On real hardware (Mars 3 + Kodi 21.2 as master, muted local mpv as slave, 5GHz,
+8Hz polling): **18.8 ms mean error, 93% of samples within 25 ms, 100% within
+40 ms**, converging in about 25 seconds.
+
+**5GHz is a hard requirement.** On 2.4GHz 802.11n the projector played at
+0.60-0.89x real time with 530 ms JSON-RPC latency; the same code on 802.11ac
+gave 0.9988x and 8 ms.
+
 ## Calibration
 
 AirPlay adds a large, roughly constant latency the software cannot see from the

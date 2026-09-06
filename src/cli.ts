@@ -380,6 +380,7 @@ async function play(args: Args): Promise<void> {
   if (limit > 0) setTimeout(() => { void cleanup().then(() => process.exit(0)); }, limit * 1000);
 
   await session.run();
+  if (session.stopReason) console.log(`\n${session.stopReason}`);
   await cleanup();
 }
 
