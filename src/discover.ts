@@ -73,14 +73,32 @@ export async function resolveIp(host: string, seconds = 4): Promise<string | und
   return undefined;
 }
 
-/** Plain TCP connect test -- ICMP is unreliable on Android TV, ports are not. */
+/**
+ * Plain TCP connect test -- ICMP is unreliable on Android TV, ports are not.
+ *
+ * Closes with FIN rather than RST. Slamming a connection shut the instant it
+ * opens is rude, and some media servers (Kodi's JSON-RPC listener among them)
+ * have a history of handling an abrupt peer reset badly. A scan should not be
+ * capable of destabilising the thing it is scanning.
+ */
 export function probePort(ip: string, port: number, timeoutMs = 1500): Promise<boolean> {
   return new Promise((resolve) => {
     const sock = createConnection({ host: ip, port, timeout: timeoutMs });
-    const done = (ok: boolean) => { sock.destroy(); resolve(ok); };
-    sock.once('connect', () => done(true));
-    sock.once('timeout', () => done(false));
-    sock.once('error', () => done(false));
+    let settled = false;
+    const done = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+    sock.once('connect', () => {
+      done(true);
+      sock.end(); // graceful FIN
+      // Only force it down if the peer will not complete the close.
+      const t = setTimeout(() => sock.destroy(), 500);
+      sock.once('close', () => clearTimeout(t));
+    });
+    sock.once('timeout', () => { done(false); sock.destroy(); });
+    sock.once('error', () => { done(false); sock.destroy(); });
   });
 }
 
