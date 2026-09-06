@@ -75,6 +75,21 @@ AirPlay adds a large, roughly constant latency the software cannot see from the
 inside. Once, per setup: play anything, watch both screens, and hold `→` until
 they match. That offset is the number to remember.
 
+## Self-test (no projector needed)
+
+```bash
+npm run sauna -- selftest ~/Movies/clip.mkv --seconds 60
+```
+
+Opens two mpv windows and syncs them: the master reads the file directly, the
+slave pulls it over HTTP from our own media server. This exercises everything
+except the projector -- mpv IPC, exact seeking, rate control, range requests,
+the estimator and the controller.
+
+Measured: 1.8 ms mean, 19.2 ms max. Note both players share one machine clock,
+so this validates the plumbing, not the cross-device drift the integrator
+exists to cancel.
+
 ## Without hardware
 
 ```bash

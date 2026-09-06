@@ -61,6 +61,12 @@ sauna -- synchronized dual-screen playback
   sauna sim [--skew <ppm>] [--latency <ms>] [--offset <ms>]
       Run the controller against two simulated players. No hardware needed.
 
+  sauna selftest <file> [--seconds <n>]
+      Sync two real mpv windows on this Mac: one reads the file directly, the
+      other pulls it over HTTP from our own media server. Exercises everything
+      except the projector -- mpv IPC, exact seeking, rate control, range
+      requests, the estimator and the controller.
+
 Keys while playing:
   space  pause/resume both      r  hard resync slave to master
   <- ->  offset -/+ 10ms        , .  offset -/+ 100ms
@@ -76,6 +82,7 @@ async function main(): Promise<void> {
   if (cmd === 'discover') return discover();
   if (cmd === 'probe') return probe(args);
   if (cmd === 'sim') return sim(args);
+  if (cmd === 'selftest') return selftest(args);
   if (cmd === 'play') return play(args);
 
   console.error(`Unknown command: ${cmd}\n${USAGE}`);
@@ -252,6 +259,55 @@ async function sim(args: Args): Promise<void> {
   await slave.play();
   const render = setInterval(() => process.stdout.write('\r' + session.statusLine().padEnd(110)), 100);
   setTimeout(() => { clearInterval(render); console.log('\n\ndone.'); process.exit(0); }, num(args.seconds, 60) * 1000);
+  await session.run();
+}
+
+async function selftest(args: Args): Promise<void> {
+  const file = args._[1];
+  if (!file) throw new Error('usage: sauna selftest <file>');
+  const path = resolve(file);
+  if (!existsSync(path)) throw new Error(`No such file: ${path}`);
+
+  const server = await serveFile(path, { port: num(args.port, 8099) });
+  console.log(`Serving ${path}\n     as ${server.url}\n`);
+
+  // The slave deliberately pulls over HTTP so the media server's range handling
+  // is exercised by real seeks, exactly as the projector will exercise it.
+  const master = new MpvPlayer({
+    source: path,
+    fullscreen: false,
+    audio: false,
+    title: 'sauna MASTER (local file)',
+    extraArgs: ['--geometry=640x360+40+80', '--ontop=no'],
+  });
+  const slave = new MpvPlayer({
+    source: server.url,
+    fullscreen: false,
+    audio: false,
+    title: 'sauna SLAVE (over HTTP)',
+    extraArgs: ['--geometry=640x360+700+80', '--ontop=no'],
+  });
+
+  console.log('Launching two mpv windows ...');
+  await master.start();
+  await slave.start();
+
+  const logPath = `logs/selftest-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`;
+  const session = new Session({ master, slave, offsetMs: num(args.offset, 0), pollHz: 2, logPath });
+  console.log(`Drift log: ${logPath}\n`);
+
+  await session.playBoth();
+  const render = setInterval(() => process.stdout.write('\r' + session.statusLine().padEnd(110)), 100);
+  const cleanup = async (): Promise<void> => {
+    clearInterval(render);
+    await session.stop();
+    process.stdout.write('\n');
+    await Promise.allSettled([master.close(), slave.close(), server.close()]);
+  };
+  setupKeys(session, cleanup);
+
+  const seconds = num(args.seconds, 60);
+  setTimeout(() => { void cleanup().then(() => process.exit(0)); }, seconds * 1000);
   await session.run();
 }
 

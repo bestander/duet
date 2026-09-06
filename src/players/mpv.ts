@@ -16,6 +16,10 @@ export interface MpvOptions {
   audio?: boolean;
   fullscreen?: boolean;
   binary?: string;
+  /** Extra mpv flags, e.g. window geometry for the self-test. */
+  extraArgs?: string[];
+  /** Window title, so two instances are tellable apart on screen. */
+  title?: string;
 }
 
 /**
@@ -60,6 +64,8 @@ export class MpvPlayer implements Player {
       '--no-terminal',
     ];
     if (o.audio === false || o.audio === undefined) args.push('--no-audio');
+    if (o.title) args.push(`--title=${o.title}`);
+    if (o.extraArgs) args.push(...o.extraArgs);
     if (o.fullscreen !== false) {
       args.push('--fullscreen=yes');
       if (o.screen !== undefined) args.push(`--fs-screen=${o.screen}`, `--screen=${o.screen}`);
