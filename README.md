@@ -93,16 +93,6 @@ Keys: `space` pause both · `←`/`→` offset ∓10 ms · `,`/`.` offset ∓100
 The status line shows live drift, and every run writes a CSV to `logs/` for
 tuning.
 
-## Measured
-
-On real hardware (Mars 3 + Kodi 21.2 as master, muted local mpv as slave, 5GHz,
-8Hz polling): **18.8 ms mean error, 93% of samples within 25 ms, 100% within
-40 ms**, converging in about 25 seconds.
-
-**5GHz is a hard requirement.** On 2.4GHz 802.11n the projector played at
-0.60-0.89x real time with 530 ms JSON-RPC latency; the same code on 802.11ac
-gave 0.9988x and 8 ms.
-
 ## Diagnosing stutter on the AirPlay screen
 
 Three different faults look identical to the eye. Measure rather than guess:
@@ -125,11 +115,120 @@ content on a 60Hz display, most visible on slow pans. It is inherent, the
 projector has it too, and no mpv setting removes it — `--interpolation` would,
 but it requires the `display-sync` modes that silently break `speed`.
 
+## Latency: what we measured, and what is still unknown
+
+### What the sync loop actually controls
+
+The loop keeps two *playback clocks* aligned. Measured on real hardware — Mars 3
+running Kodi 21.2 as master, muted local mpv as slave, 5GHz, 8Hz polling:
+
+| | |
+|---|---|
+| mean \|error\| after convergence | **18.8 ms** |
+| within 25 ms | 93% of samples |
+| within 40 ms | 100% of samples |
+| time to converge from cold | ~25 s |
+
+That is comfortably inside the ±40 ms target. It is also **not** the number that
+matters to a viewer, for the reason in the next section.
+
+### Findings that changed the design
+
+**5GHz is a hard requirement.** On 2.4GHz 802.11n/20MHz (14 Mbps tx rate) the
+projector played at 0.60–0.89× real time, JSON-RPC round trips ran 530 ms median
+and 1381 ms worst, and the position fit had 1039 ms of residual. The identical
+code on 802.11ac/80MHz (234 Mbps tx) gave 0.9988× playback, 8 ms median rtt and
+58 ms residual. Nothing else on this list comes close to mattering as much.
+
+**`--video-sync=display-resample` silently disables rate control.** It slaves
+playback to the display's refresh clock: commanded 1.008 and commanded 0.992
+*both* measured 1.0009 actual. The correction mechanism the whole design rests
+on was doing nothing while appearing to work. mpv's default `audio` mode tracks
+commanded speed to within 0.1 ms/s. Measure this by regressing position against
+wall time, never by differencing two readings — mpv reports the displayed
+frame's PTS, quantised to 41.7 ms at 23.976fps, which is larger than the effect
+being measured and will tell you the wrong answer confidently.
+
+**Kodi's position is quantised to ~205 ms** despite the API exposing a
+milliseconds field. The residual rms of 58.3 ms matches 205/√12 = 59 ms exactly,
+so the noise is pure quantisation: zero-mean, and therefore averageable by the
+sliding-window fit. This is why polling rate buys accuracy — simulated at that
+exact quantum, mean error is 10.5 ms at 2Hz, 8.0 ms at 4Hz, 4.1 ms at 8Hz. Each
+RPC costs ~8 ms, so 8Hz is a 6% duty cycle.
+
+**The mirroring path is not dropping frames in steady state.** macOS's own
+counters report 0 encoder drops and 38 sink-overflow drops out of 547 frames,
+all inside the first four seconds while the bitrate burst settles, then 20 clean
+seconds at 10.8 Mbps. mpv independently reports 0 dropped and 0 delayed frames.
+
+### The gap: clock sync is not picture sync
+
+Everything above measures *playback positions reported by software*. Between
+those numbers and the light a viewer actually sees lies an unmeasured chain:
+
+```
+slave:   mpv time-pos -> compositor -> AirPlay H.264 encode -> wifi
+                      -> EZCast receive buffer -> decode -> panel scanout
+master:  Kodi reported position -> its own ~205ms telemetry staleness
+                      -> decode -> DLP scanout
+```
+
+Neither path's latency has been measured. They are certainly unequal, and the
+AirPlay one is plausibly 100 ms–1 s. So:
+
+```
+true on-screen offset = loop error + (slave display latency - master display latency)
+```
+
+We control the first term to ~19 ms and know nothing about the second. **A loop
+error of 19 ms does not mean the two pictures are 19 ms apart.** This is not a
+flaw in the loop — no software on the Mac can observe photons — but it is the
+reason a manual offset exists, and the reason "perfect synchronisation" is not
+yet a claim this project can make.
+
+One component of that gap is already identified and correctable: because Kodi's
+position updates every ~205 ms, any reading is on average ~102 ms stale, so the
+master's true position runs ahead of what it reports and the slave is driven
+correspondingly late.
+
+### What to try next, in order
+
+1. **Measure the true offset optically.** Film both screens at 240 fps with a
+   phone, playing a clip with a frame counter and a full-screen flash, and count
+   frames. This is ground truth and nothing else substitutes for it. It yields
+   both the constant offset and — more importantly — whether it is *stable*.
+2. **Correct the telemetry-staleness bias.** Add half the measured position
+   quantum to the master's estimate. Principled, and directly checkable against
+   the optical measurement.
+3. **Estimate the quantum at runtime** instead of assuming 205 ms, so the
+   correction survives a different Kodi version or a different master player.
+4. **Test offset stability over a feature-length run.** If the AirPlay latency is
+   constant, one calibration lasts forever and the manual offset is sufficient.
+   If it wanders, no open-loop calibration can hold and something in the next two
+   items becomes necessary.
+5. **Re-measure with the Mac on Ethernet.** Every result above was taken with the
+   radio carrying the mirror alone or the file stream alone. In a real session
+   both share it. Ethernet removes the file stream from the radio entirely and is
+   a cable to the Mac, not to either screen.
+6. **Close the loop on photons.** A webcam or photodiode watching both screens,
+   feeding measured offset back into the controller, replaces calibration with
+   feedback. This is the only route to genuinely perfect sync, and the only one
+   that survives a drifting AirPlay latency.
+7. **Or remove the asymmetry entirely.** The AirPlay unknown exists only because
+   the ZenScreen has no player in it. A cheap Android stick driving it over HDMI
+   would make both endpoints pull-based players with symmetric, measurable
+   paths — and the hardest term in the equation disappears. Worth remembering
+   that the software problem is a consequence of a hardware choice.
+
 ## Calibration
 
-AirPlay adds a large, roughly constant latency the software cannot see from the
-inside. Once, per setup: play anything, watch both screens, and hold `→` until
-they match. That offset is the number to remember.
+The two display paths have unequal, unmeasured latency (see above), so the loop
+alone cannot put the two pictures together. Once, per setup: play anything,
+watch both screens, and hold `→` until they match. That offset is the number to
+remember.
+
+The word "roughly constant" is doing real work there and has not been verified —
+whether it holds over a feature-length run is item 4 on the list above.
 
 ## Self-test (no projector needed)
 
