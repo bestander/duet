@@ -10,6 +10,32 @@ export interface KodiOptions {
 
 interface KodiTime { hours: number; minutes: number; seconds: number; milliseconds: number }
 
+/** Turn Node's opaque "fetch failed" into something that names the actual fault. */
+export function explainNetworkError(e: unknown): string {
+  const cause = (e as { cause?: { code?: string; message?: string } }).cause;
+  const code = cause?.code;
+  switch (code) {
+    case 'ECONNREFUSED':
+      return 'connection refused -- nothing is listening on that port. Is Kodi ' +
+        'running in the foreground, and is Settings > Services > Control > ' +
+        '"Allow remote control via HTTP" enabled? (Raise the settings level to ' +
+        'Standard or higher to see it.)';
+    case 'EHOSTUNREACH':
+      return 'host unreachable -- wrong address, or the two devices are on ' +
+        'different networks. Try `sauna discover`.';
+    case 'ENOTFOUND':
+      return 'name does not resolve. Try the numeric IP, or `sauna discover`.';
+    case 'ETIMEDOUT':
+    case 'UND_ERR_CONNECT_TIMEOUT':
+      return 'timed out -- the host did not answer. Often wifi client isolation ' +
+        'on the router, or the device is asleep.';
+    default:
+      break;
+  }
+  if (e instanceof Error && e.name === 'TimeoutError') return 'request timed out';
+  return cause?.message ?? (e instanceof Error ? e.message : String(e));
+}
+
 const toSec = (t: KodiTime): number =>
   t.hours * 3600 + t.minutes * 60 + t.seconds + t.milliseconds / 1000;
 
@@ -53,15 +79,22 @@ export class KodiPlayer implements Player {
 
   async rpc<T = unknown>(method: string, params?: Record<string, unknown>, timeoutMs = 4000): Promise<T> {
     const body = JSON.stringify({ jsonrpc: '2.0', id: this.nextId++, method, params: params ?? {} });
-    const res = await fetch(this.endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(this.auth ? { Authorization: this.auth } : {}),
-      },
-      body,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    let res: Response;
+    try {
+      res = await fetch(this.endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(this.auth ? { Authorization: this.auth } : {}),
+        },
+        body,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (e) {
+      // Node collapses every transport failure into "fetch failed"; the useful
+      // detail is one level down in `cause`.
+      throw new Error(`${this.endpoint}: ${explainNetworkError(e)}`);
+    }
     if (!res.ok) {
       if (res.status === 401) {
         throw new Error('Kodi rejected the request (401) -- set --kodi-user/--kodi-pass, or turn off auth in Kodi.');

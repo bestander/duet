@@ -33,16 +33,29 @@ npm install
 On the Mars 3, install **Kodi** from the Play Store, then enable
 Settings → Services → Control → *Allow remote control via HTTP* (port 8080).
 
-Then check it answers:
+Then find the projector and check what is listening:
 
 ```bash
-npm run sauna -- probe --kodi 192.168.2.50
+npm run sauna -- discover
 ```
+
+It browses Bonjour for the projector (it advertises Chromecast as `md=D2333`)
+and reports which control ports actually answer. The projector's IP is
+DHCP-assigned and its wifi MAC is randomised, so prefer this over an address
+written down once.
+
+```bash
+npm run sauna -- probe --kodi 192.168.1.74
+```
+
+If Kodi does not answer, `probe` port-scans the device and says whether the
+fault is the network or Kodi. Note Kodi's web server only runs **while Kodi is
+running in the foreground** on the projector.
 
 ## Use
 
 ```bash
-npm run sauna -- play ~/Movies/film.mkv --kodi 192.168.2.50 --screen 1
+npm run sauna -- play ~/Movies/film.mkv --kodi 192.168.1.74 --screen 1
 ```
 
 `--screen` is the mpv fullscreen display index — `1` is typically the AirPlay'd

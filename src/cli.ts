@@ -8,6 +8,7 @@ import { FakePlayer } from './players/fake.js';
 import { Session } from './session.js';
 import { DEFAULTS } from './sync/controller.js';
 import { sleep } from './clock.js';
+import { browse, resolve as resolveSvc, probePort, type Service } from './discover.js';
 
 interface Args { _: string[]; [k: string]: string | boolean | string[] }
 
@@ -49,6 +50,10 @@ sauna -- synchronized dual-screen playback
       --windowed           do not fullscreen the slave (handy while developing)
       --no-log             skip the CSV drift log
 
+  sauna discover
+      Find the projector and any AirPlay screens on the network via Bonjour,
+      then report which control ports are actually listening.
+
   sauna probe --kodi <host>
       Check that Kodi answers and report its version.
 
@@ -67,6 +72,7 @@ async function main(): Promise<void> {
 
   if (!cmd || args.help === true || args.h === true) { console.log(USAGE); return; }
 
+  if (cmd === 'discover') return discover();
   if (cmd === 'probe') return probe(args);
   if (cmd === 'sim') return sim(args);
   if (cmd === 'play') return play(args);
@@ -89,11 +95,79 @@ function kodiFromArgs(args: Args): KodiPlayer {
 
 async function probe(args: Args): Promise<void> {
   const kodi = kodiFromArgs(args);
-  console.log(`Probing ${(args.kodi as string)} ...`);
-  console.log(`  ${await kodi.ping()}`);
+  const host = (args.kodi as string).split(':')[0]!;
+  console.log(`Probing ${args.kodi as string} ...`);
+  try {
+    console.log(`  ${await kodi.ping()}`);
+  } catch (e) {
+    // Say what is and is not listening, so the failure is actionable.
+    console.error(`  ${(e as Error).message}\n`);
+    const ports: Array<[number, string]> = [
+      [8009, 'Chromecast   -- the device itself is up and reachable'],
+      [8080, 'Kodi HTTP    -- JSON-RPC, what we need'],
+      [9090, 'Kodi TCP RPC'],
+      [9777, 'Kodi EventServer'],
+    ];
+    console.error(`  port scan of ${host}:`);
+    const results = await Promise.all(ports.map(async ([p, label]) => [p, label, await probePort(host, p)] as const));
+    for (const [p, label, open] of results) {
+      console.error(`    ${String(p).padEnd(5)} ${open ? 'OPEN  ' : 'closed'}  ${label}`);
+    }
+    const castUp = results.find(([p]) => p === 8009)?.[2];
+    console.error(
+      castUp
+        ? '\n  The device is reachable, so this is Kodi, not the network.\n' +
+          '  Open Kodi on the projector and leave it in the foreground, then in\n' +
+          '  Settings > System raise the settings level to Standard, and in\n' +
+          '  Settings > Services > Control enable all three remote-control options.'
+        : '\n  Nothing answered. Run `sauna discover` to find the right address.',
+    );
+    process.exitCode = 1;
+    return;
+  }
   const players = await kodi.rpc<Array<{ playerid: number; type: string }>>('Player.GetActivePlayers');
   console.log(`  active players: ${players.length ? JSON.stringify(players) : 'none'}`);
   console.log('  OK -- JSON-RPC is reachable.');
+}
+
+async function discover(): Promise<void> {
+  console.log('Browsing Bonjour (about 15s) ...\n');
+
+  const [castNames, airplayNames, kodiNames] = await Promise.all([
+    browse('_googlecast._tcp'),
+    browse('_airplay._tcp'),
+    browse('_xbmc-jsonrpc-h._tcp'),
+  ]);
+
+  const casts = await Promise.all(castNames.map((n) => resolveSvc(n, '_googlecast._tcp')));
+  const airplays = await Promise.all(airplayNames.map((n) => resolveSvc(n, '_airplay._tcp')));
+
+  console.log('Chromecast devices (the projector should be here):');
+  if (casts.length === 0) console.log('  none found');
+  for (const c of casts) {
+    const label = c.txt.fn ?? c.name;
+    const model = c.txt.md ? ` [${c.txt.md}${c.txt.md === 'D2333' ? ' = Nebula Mars 3' : ''}]` : '';
+    console.log(`  ${label}${model}`);
+    console.log(`    ${c.ip ?? c.host ?? 'unresolved'}`);
+    if (c.ip) {
+      const checks: Array<[number, string]> = [[8009, 'cast'], [8080, 'kodi-http'], [9090, 'kodi-rpc']];
+      const open = await Promise.all(checks.map(async ([p, n]) => [n, p, await probePort(c.ip!, p)] as const));
+      console.log('    ' + open.map(([n, p, o]) => `${n}:${p} ${o ? 'OPEN' : 'closed'}`).join('  '));
+      if (open.find(([, p]) => p === 8080)?.[2]) {
+        console.log(`    -> ready:  sauna play <file> --kodi ${c.ip}`);
+      } else if (open.find(([, p]) => p === 8009)?.[2]) {
+        console.log('    -> reachable, but Kodi is not listening. Open Kodi on the device and');
+        console.log('       enable Settings > Services > Control > remote control via HTTP.');
+      }
+    }
+  }
+
+  console.log('\nAirPlay receivers (the ASUS should appear when it is awake):');
+  if (airplays.length === 0) console.log('  none found');
+  for (const a of airplays) console.log(`  ${a.name}  ${a.ip ?? a.host ?? ''}`);
+
+  console.log('\nKodi advertising JSON-RPC over HTTP:');
+  console.log(kodiNames.length ? kodiNames.map((n) => `  ${n}`).join('\n') : '  none -- Kodi\'s web server is off or Kodi is not running');
 }
 
 async function sim(args: Args): Promise<void> {
