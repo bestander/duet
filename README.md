@@ -70,8 +70,22 @@ running in the foreground** on the projector.
 npm run sauna -- play ~/Movies/film.mkv --kodi 192.168.1.74 --screen 1
 ```
 
-`--screen` is the mpv fullscreen display index — `1` is typically the AirPlay'd
-ASUS, `0` the built-in panel. Add `--windowed` while developing.
+**sauna cannot start AirPlay** — macOS exposes no API for it. Start mirroring by
+hand first (Control Center → Screen Mirroring → the ZenScreen), then choose:
+
+- **Extended display** → the ZenScreen is a second screen; pass `--screen 1`.
+- **Mirror built-in** → it shows a copy of the Mac screen; leave `--screen` at
+  its default of 0. Use this if macOS does not offer Extend for this receiver.
+
+To see what macOS currently has, and the `--screen` index for each:
+
+```bash
+npm run sauna -- displays
+```
+
+`play` checks the index before launching anything and refuses a screen that does
+not exist, rather than silently falling back to the built-in panel. Add
+`--windowed` while developing.
 
 Keys: `space` pause both · `←`/`→` offset ∓10 ms · `,`/`.` offset ∓100 ms ·
 `r` hard resync · `q` quit.

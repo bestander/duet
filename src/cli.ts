@@ -10,6 +10,7 @@ import { DEFAULTS } from './sync/controller.js';
 import { sleep } from './clock.js';
 import { browse, resolve as resolveSvc, probePort, scanSubnet, classify, SIGNATURE_PORTS, type Host } from './discover.js';
 import { lanIp } from './net.js';
+import { listDisplays, describeDisplays, AIRPLAY_HELP } from './displays.js';
 
 interface Args { _: string[]; [k: string]: string | boolean | string[] }
 
@@ -57,6 +58,9 @@ sauna -- synchronized dual-screen playback
       Find the projector and any AirPlay screens on the network via Bonjour,
       then report which control ports are actually listening.
 
+  sauna displays
+      List the displays macOS currently has, with the --screen index for each.
+
   sauna probe --kodi <host>
       Check that Kodi answers and report its version.
 
@@ -82,6 +86,7 @@ async function main(): Promise<void> {
   if (!cmd || args.help === true || args.h === true) { console.log(USAGE); return; }
 
   if (cmd === 'discover') return discover();
+  if (cmd === 'displays') return displays();
   if (cmd === 'probe') return probe(args);
   if (cmd === 'sim') return sim(args);
   if (cmd === 'selftest') return selftest(args);
@@ -144,6 +149,13 @@ async function probe(args: Args): Promise<void> {
   const players = await kodi.rpc<Array<{ playerid: number; type: string }>>('Player.GetActivePlayers');
   console.log(`  active players: ${players.length ? JSON.stringify(players) : 'none'}`);
   console.log('  OK -- JSON-RPC is reachable.');
+}
+
+async function displays(): Promise<void> {
+  const ds = await listDisplays();
+  console.log(`${ds.length} display${ds.length === 1 ? '' : 's'}:\n`);
+  console.log(describeDisplays(ds));
+  if (ds.length < 2) console.log(AIRPLAY_HELP);
 }
 
 async function discover(): Promise<void> {
@@ -338,10 +350,27 @@ async function play(args: Args): Promise<void> {
   await kodi.open(server.url, startAt);
   await kodi.pause();
 
+  const screen = num(args.screen, args.windowed === true ? 0 : 1);
+  if (args.windowed !== true) {
+    const ds = await listDisplays();
+    if (screen >= ds.length) {
+      // Silently landing on the built-in panel looks like the tool ignored you.
+      console.error(
+        `\n--screen ${screen} was requested, but macOS reports ` +
+        `${ds.length} display${ds.length === 1 ? '' : 's'}:\n\n${describeDisplays(ds)}\n${AIRPLAY_HELP}\n`,
+      );
+      await kodi.stop();
+      await server.close();
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`Slave display: ${ds[screen]?.name ?? `screen ${screen}`}`);
+  }
+
   console.log('Starting local mpv ...');
   const mpv = new MpvPlayer({
     source: path, // local read: no reason to round-trip our own bytes over wifi
-    screen: num(args.screen, 1),
+    screen,
     startAt,
     audio: args['slave-audio'] === true,
     fullscreen: args.windowed !== true,
