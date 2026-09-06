@@ -22,4 +22,9 @@ export interface Player {
   close(): Promise<void>;
 }
 
+/** Player-specific health counters, for diagnosing bad playback. */
+export interface Diagnostics {
+  [key: string]: number | string | undefined;
+}
+
 export class NotSupported extends Error {}

@@ -4,7 +4,7 @@ import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sleep } from '../clock.js';
-import type { Player, PlayerState } from './types.js';
+import type { Diagnostics, Player, PlayerState } from './types.js';
 
 export interface MpvOptions {
   /** Local file path or URL. Local paths avoid a needless network hop. */
@@ -20,6 +20,8 @@ export interface MpvOptions {
   extraArgs?: string[];
   /** Window title, so two instances are tellable apart on screen. */
   title?: string;
+  /** Override the frame-timing mode. See the note on --video-sync below. */
+  videoSync?: string;
 }
 
 /**
@@ -62,7 +64,7 @@ export class MpvPlayer implements Player {
       // for both 1.008 and 0.992 commanded, i.e. the rate control this whole
       // design depends on silently does nothing. mpv's default tracks
       // commanded speed to within 0.1 ms/s.
-      '--video-sync=audio',
+      `--video-sync=${o.videoSync ?? 'audio'}`,
       '--osc=no',
       '--no-osd-bar',
       '--no-input-default-bindings',
@@ -189,6 +191,34 @@ export class MpvPlayer implements Player {
       rate,
       ready: Number.isFinite(pos),
     };
+  }
+
+  /**
+   * Frame health, which separates three different faults that all look like
+   * "skipping" to the eye:
+   *   frame-drop-count       -- decoder cannot keep up
+   *   vo-delayed-frame-count -- frames missed their vsync deadline, i.e. the
+   *                             output path (here, the AirPlay encoder) stalled
+   *   neither, at 23.976 on a 60Hz display -- inherent 3:2 pulldown judder,
+   *                             which no setting removes
+   */
+  async getDiagnostics(): Promise<Diagnostics> {
+    const props = [
+      'frame-drop-count',
+      'vo-delayed-frame-count',
+      'display-fps',
+      'estimated-vf-fps',
+      'container-fps',
+      'width',
+      'height',
+    ];
+    const values = await Promise.all(props.map((p) => this.get_(p).catch(() => undefined)));
+    const out: Diagnostics = {};
+    props.forEach((p, i) => {
+      const v = values[i];
+      if (typeof v === 'number' || typeof v === 'string') out[p] = v;
+    });
+    return out;
   }
 
   async close(): Promise<void> {

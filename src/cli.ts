@@ -58,6 +58,11 @@ sauna -- synchronized dual-screen playback
       Find the projector and any AirPlay screens on the network via Bonjour,
       then report which control ports are actually listening.
 
+  sauna screentest <file> --screen <n> [--seconds <n>]
+      Play only the local slave on a chosen display and report frame health.
+      Isolates the AirPlay path from the sync loop, and compares frame-timing
+      modes so judder can be told apart from real dropped frames.
+
   sauna displays
       List the displays macOS currently has, with the --screen index for each.
 
@@ -87,6 +92,7 @@ async function main(): Promise<void> {
 
   if (cmd === 'discover') return discover();
   if (cmd === 'displays') return displays();
+  if (cmd === 'screentest') return screentest(args);
   if (cmd === 'probe') return probe(args);
   if (cmd === 'sim') return sim(args);
   if (cmd === 'selftest') return selftest(args);
@@ -149,6 +155,67 @@ async function probe(args: Args): Promise<void> {
   const players = await kodi.rpc<Array<{ playerid: number; type: string }>>('Player.GetActivePlayers');
   console.log(`  active players: ${players.length ? JSON.stringify(players) : 'none'}`);
   console.log('  OK -- JSON-RPC is reachable.');
+}
+
+async function screentest(args: Args): Promise<void> {
+  const file = args._[1];
+  if (!file) throw new Error('usage: sauna screentest <file> --screen <n>');
+  const path = resolve(file);
+  if (!existsSync(path)) throw new Error(`No such file: ${path}`);
+  const screen = num(args.screen, 1);
+  const seconds = num(args.seconds, 20);
+
+  const ds = await listDisplays();
+  if (screen >= ds.length) {
+    console.error(`--screen ${screen} does not exist.\n\n${describeDisplays(ds)}\n${AIRPLAY_HELP}`);
+    process.exitCode = 1;
+    return;
+  }
+  console.log(`Testing on: ${ds[screen]?.name}  (${seconds}s per mode)\n`);
+
+  for (const mode of ['audio', 'display-resample']) {
+    const mpv = new MpvPlayer({ source: path, screen, audio: false, videoSync: mode });
+    await mpv.start();
+    await mpv.play();
+    await sleep(3); // ignore startup transients
+
+    const before = await mpv.getDiagnostics();
+    const t0 = Date.now();
+    await sleep(seconds);
+    const after = await mpv.getDiagnostics();
+    const elapsed = (Date.now() - t0) / 1000;
+    await mpv.close();
+
+    const delta = (k: string): number =>
+      Number(after[k] ?? 0) - Number(before[k] ?? 0);
+    const dropped = delta('frame-drop-count');
+    const delayed = delta('vo-delayed-frame-count');
+    const fps = Number(after['container-fps'] ?? 0);
+    const expected = fps * elapsed;
+
+    console.log(`  --video-sync=${mode}`);
+    console.log(`    display ${after['display-fps'] ?? '?'}Hz, content ${fps.toFixed(3)}fps, ` +
+      `${after.width}x${after.height}`);
+    console.log(`    dropped frames  ${dropped}  (${(100 * dropped / expected).toFixed(2)}% of ${expected.toFixed(0)})`);
+    console.log(`    delayed frames  ${delayed}  (${(100 * delayed / expected).toFixed(2)}%)  <- output path missing vsync`);
+  }
+
+  console.log(`
+Reading it:
+  dropped > 0        the decoder cannot keep up
+  delayed > 0        frames missed their vsync deadline; with an AirPlay screen
+                     that means the wireless output path is stalling
+  both ~0            mpv delivered every frame on time
+
+These counters only see as far as the macOS compositor. Anything the AirPlay
+encoder, the wireless link or the receiver drops downstream is invisible here.
+If both counters are ~0 and you still see stutter, run the same test with
+--screen 0 and compare by eye:
+
+  looks identical on the built-in panel   3:2 pulldown judder -- inherent to
+                                          23.976fps content on a 60Hz display,
+                                          and no mpv setting removes it
+  smooth on built-in, stutters on AirPlay the wireless path is dropping frames`);
 }
 
 async function displays(): Promise<void> {
