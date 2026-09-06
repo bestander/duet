@@ -93,7 +93,77 @@ percent per frame, which forces a real encode each frame.
 
 ---
 
-## 4. The ladder
+## 4. The test clip
+
+The pattern is a **pre-rendered video file, played through the ordinary
+pipeline** — `sauna play` serves it over HTTP for Kodi to pull, and mpv plays it
+locally into AirPlay. Nothing about the measurement path is special.
+
+This is a requirement, not a convenience. Injecting the pattern any other way —
+overlaying it on mpv, casting a separate stream to the projector, driving the
+screens outside the normal flow — bypasses part of the chain and measures a
+latency that is not the one we care about. The whole point is that the pattern
+experiences exactly what a film experiences: the same HTTP pull, the same Kodi
+decode, the same compositor, the same AirPlay encode, the same receiver buffer.
+
+**The sync loop runs during the measurement.** It keeps the two playback clocks
+aligned to ~19 ms, so whatever the camera measures is the *display-path
+difference alone* — which is precisely the unknown term. Then set `--offset` to
+the measured value and re-measure: the residual should null.
+
+### Generating it
+
+A flat full-frame grey whose level follows a triangle wave. With ffmpeg, the
+level is an expression in `T` (seconds):
+
+```
+ffmpeg -f lavfi -i "nullsrc=s=1280x720:r=24000/1001:d=900" \
+  -vf "geq=lum='64+128*abs(2*mod(T/P,1)-1)':cb=128:cr=128" \
+  -c:v libx264 -crf 12 -g 1 -pix_fmt yuv420p stage.mkv
+```
+
+`P` is the stage period (10, 1, 0.25). Untested — treat as a starting point.
+
+### Four things that will corrupt the measurement
+
+**1. Source encoding must not smear the pattern in time.** A slowly changing
+flat field is exactly what an encoder likes to skip. If frame N is not *exactly*
+the intended brightness, the timing is wrong before the signal even leaves the
+Mac. Encode all-intra (`-g 1`) at high quality so every frame stands alone and
+is independently exact. A flat field costs almost nothing to store even that
+way.
+
+Note the AirPlay re-encode is a different matter — it must *not* be worked
+around, because its delay is part of what we are measuring.
+
+**2. Projector picture processing must be off.** Dynamic contrast, adaptive
+iris, eco brightness modes and noise reduction all adjust output brightness in
+response to content. A luminance-encoded signal fed to a display that
+second-guesses luminance produces confident nonsense. Check the Mars 3's picture
+settings before the first run, and treat an unexplained non-linearity in one
+screen's trace as this until proven otherwise. Frame interpolation should be off
+too — it invents frames, which is a timing change.
+
+**3. Match the real content frame rate — 23.976fps, not 60.** Tempting to use a
+higher rate for a smoother ramp, but the AirPlay pipeline's behaviour depends on
+submit rate: we measured ~24 submits/sec on the mirror, and a 60fps source would
+change the encoder's workload and plausibly its latency. A measurement at 60fps
+would be a measurement of a system we do not run. If stage 3's precision
+disappoints, a 60fps variant is worth trying as a diagnostic, with that caveat
+attached.
+
+At 23.976fps, stage 3's 0.25 s period gives only ~6 frames per cycle. That is a
+coarse staircase, but not a limit on precision: both screens show the *same*
+staircase, so correlation recovers the lag from its shape, not from its step
+size.
+
+**4. Long enough to answer the stability question.** The point of the exercise
+is a trace over ~10 minutes, so render 15 minutes rather than looping — a loop
+introduces a seam, and the two players will not seam at the same instant.
+
+---
+
+## 5. The ladder
 
 Resolution comes from slope: **time error = luminance error ÷ slope**, and slope
 is proportional to 1/period. A faster ramp measures time more precisely. But a
@@ -139,7 +209,7 @@ Guard 2 doubles as closed-loop verification of the whole chain.
 
 ---
 
-## 5. Physical setup
+## 6. Physical setup
 
 **Both screens side by side, at the same height, both in frame.** Not stacked.
 
@@ -163,14 +233,12 @@ Other practical notes:
 
 ---
 
-## 6. Pipeline
+## 7. Pipeline
 
-1. **Generate** the three test clips with ffmpeg (already installed) — a
-   full-frame grey triangle wave at each period, encoded to match the normal
-   playback path (H.264 in MKV, 23.976 fps).
-2. **Play** through the ordinary `sauna play`, so the measurement traverses the
-   real pipeline: media server → Kodi pull → projector, and mpv → AirPlay →
-   ZenScreen.
+1. **Generate** the three test clips (§4).
+2. **Play** through the ordinary `sauna play`, with the sync loop running, so the
+   measurement traverses the real pipeline and isolates the display-path
+   difference.
 3. **Capture** via `ffmpeg -f avfoundation -framerate 30 -i "0"`, timestamped.
 4. **Detect the two screen regions** once, at the start: play a bright field,
    threshold, take the two largest connected components as the regions. Fixed
@@ -178,7 +246,7 @@ Other practical notes:
 5. **Extract** mean luminance per region per frame → two time series.
 6. **Correlate**: z-score both, cross-correlate, parabolic fit on the peak,
    convert lag to milliseconds.
-7. **Ladder** through the three stages with the guards from §4.
+7. **Ladder** through the three stages with the guards from §5.
 8. **Hold** at stage 3 for several minutes, logging the offset continuously.
 
 Output: the offset, its error bar, and — the point of the exercise — a trace of
@@ -186,7 +254,7 @@ how it moves over time.
 
 ---
 
-## 7. Reading the result
+## 8. Reading the result
 
 | observation | meaning | consequence |
 |---|---|---|
@@ -202,7 +270,7 @@ PLAN.md §2 option C, and the README's next-steps list).
 
 ---
 
-## 8. Extension: continuous measurement during a film
+## 9. Extension: continuous measurement during a film
 
 The ladder needs a test pattern, so it is a calibration tool, not something that
 runs while watching. But the same correlation machinery pointed at **ordinary
@@ -220,7 +288,7 @@ luminance correlation to notice when it stops being true.
 
 ---
 
-## 9. Rejected alternatives
+## 10. Rejected alternatives
 
 **Flash matching.** Flash both screens, compare which camera frame it lands in.
 Resolution is one camera frame, 33 ms — larger than the loop error already
@@ -250,7 +318,7 @@ become a feedback loop.
 
 ---
 
-## 10. Open questions
+## 11. Open questions
 
 - Does the EZCast receiver hold a constant buffer, or adapt it under load? This
   is what the stability trace answers, and everything else depends on it.
