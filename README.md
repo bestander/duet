@@ -210,7 +210,8 @@ correspondingly late.
    radio carrying the mirror alone or the file stream alone. In a real session
    both share it. Ethernet removes the file stream from the radio entirely and is
    a cable to the Mac, not to either screen.
-6. **Close the loop on photons.** A webcam or photodiode watching both screens,
+6. **Close the loop on photons.** Designed in
+   [docs/OPTICAL-SYNC.md](docs/OPTICAL-SYNC.md), not yet built. A webcam or photodiode watching both screens,
    feeding measured offset back into the controller, replaces calibration with
    feedback. This is the only route to genuinely perfect sync, and the only one
    that survives a drifting AirPlay latency.
