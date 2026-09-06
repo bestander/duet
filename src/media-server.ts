@@ -16,6 +16,10 @@ const MIME: Record<string, string> = {
 export interface MediaServer {
   url: string;
   port: number;
+  /** Total bytes pushed to clients since start. */
+  bytesServed(): number;
+  /** Recent throughput in bits/sec, over roughly the last 5 seconds. */
+  throughputBps(): number;
   close(): Promise<void>;
 }
 
@@ -33,7 +37,19 @@ export function serveFile(path: string, opts: { port?: number; host?: string } =
   const size = stat.size;
   const type = MIME[extname(path).toLowerCase()] ?? 'application/octet-stream';
 
+  // Throughput accounting: when the projector stalls, the question is always
+  // "is it not getting bytes, or not decoding them?" -- this answers the first half.
+  let bytesServed = 0;
+  const marks: Array<{ t: number; bytes: number }> = [];
+  const mark = (): void => {
+    const t = Date.now();
+    marks.push({ t, bytes: bytesServed });
+    while (marks.length > 1 && t - marks[0]!.t > 5000) marks.shift();
+  };
+  const count = (n: number): void => { bytesServed += n; };
+
   const server: Server = createServer((req, res) => {
+    res.on('finish', mark);
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405).end();
       return;
@@ -50,7 +66,9 @@ export function serveFile(path: string, opts: { port?: number; host?: string } =
     if (!range) {
       res.writeHead(200, { ...common, 'Content-Length': String(size) });
       if (req.method === 'HEAD') return res.end();
-      createReadStream(path).pipe(res);
+      const full = createReadStream(path);
+      full.on('data', (c) => count(c.length));
+      full.pipe(res);
       return;
     }
 
@@ -87,6 +105,7 @@ export function serveFile(path: string, opts: { port?: number; host?: string } =
     });
     if (req.method === 'HEAD') return res.end();
     const stream = createReadStream(path, { start, end });
+    stream.on('data', (c) => count(c.length));
     stream.pipe(res);
     // A seek makes the client drop the connection mid-transfer. Expected, not an error.
     res.on('close', () => stream.destroy());
@@ -103,6 +122,14 @@ export function serveFile(path: string, opts: { port?: number; host?: string } =
       resolve({
         url: `http://${lanIp()}:${actual}/media`,
         port: actual,
+        bytesServed: () => bytesServed,
+        throughputBps: () => {
+          mark();
+          const first = marks[0];
+          const last = marks[marks.length - 1];
+          if (!first || !last || last.t === first.t) return 0;
+          return ((last.bytes - first.bytes) * 8) / ((last.t - first.t) / 1000);
+        },
         close: () =>
           new Promise<void>((res) => {
             server.closeAllConnections?.();

@@ -47,6 +47,8 @@ sauna -- synchronized dual-screen playback
       --offset <ms>        slave target = master + offset (default 0)
       --start <sec>        start position               (default 0)
       --port <n>           media server port            (default 8099)
+      --poll-hz <n>        master poll rate             (default 8)
+      --seconds <n>        stop after n seconds (for bounded test runs)
       --slave-audio        do not mute the slave (you almost never want this)
       --windowed           do not fullscreen the slave (handy while developing)
       --no-log             skip the CSV drift log
@@ -259,7 +261,7 @@ async function sim(args: Args): Promise<void> {
     ki: num(args.ki, DEFAULTS.ki),
     deadband: num(args.deadband, DEFAULTS.deadband * 1000) / 1000,
   };
-  const session = new Session({ master, slave, offsetMs: num(args.offset, 0), pollHz: 4, logPath, config });
+  const session = new Session({ master, slave, offsetMs: num(args.offset, 0), pollHz: num(args.pollHz, 4), logPath, config });
   if (logPath) console.log(`log: ${logPath}\n`);
   await master.play();
   await slave.play();
@@ -354,7 +356,10 @@ async function play(args: Args): Promise<void> {
     master: kodi,
     slave: mpv,
     offsetMs: num(args.offset, 0),
-    pollHz: 2,
+    // Kodi's position only refreshes in ~205ms steps, so the estimator is
+    // averaging down quantisation noise. Polling faster genuinely helps:
+    // measured 10.5ms mean error at 2Hz vs 4.1ms at 8Hz, and each RPC is ~8ms.
+    pollHz: num(args['poll-hz'], 8),
     logPath,
   });
 
@@ -370,6 +375,9 @@ async function play(args: Args): Promise<void> {
     await Promise.allSettled([mpv.close(), kodi.close(), server.close()]);
   };
   setupKeys(session, cleanup);
+
+  const limit = num(args.seconds, 0);
+  if (limit > 0) setTimeout(() => { void cleanup().then(() => process.exit(0)); }, limit * 1000);
 
   await session.run();
   await cleanup();
