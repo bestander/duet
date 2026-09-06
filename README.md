@@ -30,8 +30,18 @@ brew install mpv
 npm install
 ```
 
-On the Mars 3, install **Kodi** from the Play Store, then enable
-Settings → Services → Control → *Allow remote control via HTTP* (port 8080).
+On the Mars 3, install **Kodi** from the Play Store. Then in Kodi:
+
+1. **Settings → System**, and click the settings-level indicator at the
+   bottom-left until it reads **Advanced** — the Control options are hidden at
+   Basic level.
+2. **Services → Control**, and enable:
+   - *Allow remote control via HTTP* (port 8080), with a username (`kodi`) and
+     a password — Kodi 19+ effectively requires one
+   - *Allow remote control from applications on this system*
+   - *Allow remote control from applications on other systems*
+
+Kodi's web server only runs while Kodi is in the foreground.
 
 Then find the projector and check what is listening:
 

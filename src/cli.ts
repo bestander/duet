@@ -93,11 +93,17 @@ function kodiFromArgs(args: Args): KodiPlayer {
   const host = typeof args.kodi === 'string' ? args.kodi : undefined;
   if (!host) throw new Error('--kodi <host> is required (the Mars 3 address)');
   const [h, p] = host.split(':');
+  const password = typeof args['kodi-pass'] === 'string' ? args['kodi-pass'] : undefined;
+  // Kodi 19+ effectively requires a password on the web server, and its default
+  // account is "kodi" -- so a password alone is enough to mean business.
+  const username = typeof args['kodi-user'] === 'string'
+    ? args['kodi-user']
+    : password !== undefined ? 'kodi' : undefined;
   return new KodiPlayer({
     host: h!,
     port: p ? Number(p) : num(args['kodi-port'], 8080),
-    username: typeof args['kodi-user'] === 'string' ? args['kodi-user'] : undefined,
-    password: typeof args['kodi-pass'] === 'string' ? args['kodi-pass'] : undefined,
+    username,
+    password,
   });
 }
 
