@@ -4,6 +4,7 @@ import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sleep } from '../clock.js';
+import { onShutdown } from '../shutdown.js';
 import type { Diagnostics, Player, PlayerState } from './types.js';
 
 export interface MpvOptions {
@@ -44,6 +45,7 @@ export class MpvPlayer implements Player {
   private sockPath: string;
   private commandedRate = 1;
   private closed = false;
+  private unregister?: () => void;
 
   constructor(private opts: MpvOptions) {
     this.sockPath = join(tmpdir(), `sauna-mpv-${process.pid}-${Date.now()}.sock`);
@@ -80,6 +82,8 @@ export class MpvPlayer implements Player {
     args.push('--', o.source);
 
     this.proc = spawn(o.binary ?? 'mpv', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    // An orphaned mpv keeps a fullscreen window over the user's screen.
+    this.unregister = onShutdown(() => { this.proc?.kill('SIGKILL'); });
     let stderr = '';
     this.proc.stderr?.on('data', (d: Buffer) => { stderr += d.toString(); });
     this.proc.on('exit', (code) => {
@@ -223,6 +227,7 @@ export class MpvPlayer implements Player {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.unregister?.();
     try { await this.command(['quit']); } catch { /* already gone */ }
     this.sock?.destroy();
     if (this.proc && this.proc.exitCode === null) {

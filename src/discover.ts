@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createConnection } from 'node:net';
 import { lanIp } from './net.js';
+import { onShutdown } from './shutdown.js';
 
 /**
  * Thin wrapper over macOS `dns-sd`. Bonjour is how the projector is actually
@@ -10,10 +11,12 @@ import { lanIp } from './net.js';
 function dnssd(args: string[], seconds: number): Promise<string[]> {
   return new Promise((resolve) => {
     const p = spawn('dns-sd', args, { stdio: ['ignore', 'pipe', 'ignore'] });
+    const unregister = onShutdown(() => { p.kill('SIGKILL'); });
     let out = '';
     p.stdout.on('data', (d: Buffer) => { out += d.toString(); });
     p.on('error', () => resolve([]));
     setTimeout(() => {
+      unregister();
       p.kill('SIGTERM');
       resolve(out.split('\n').map((l) => l.trimEnd()).filter(Boolean));
     }, seconds * 1000);

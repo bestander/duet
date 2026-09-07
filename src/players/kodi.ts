@@ -1,5 +1,6 @@
 import type { Player, PlayerState } from './types.js';
 import { sleep } from '../clock.js';
+import { onShutdown } from '../shutdown.js';
 
 export interface KodiOptions {
   host: string;
@@ -71,6 +72,7 @@ export class KodiPlayer implements Player {
   private playerId: number | null = null;
   /** Whether this Kodi reports cachepercentage. Probed once, then remembered. */
   private cacheSupported: boolean | undefined = undefined;
+  private unregister?: () => void;
 
   constructor(opts: KodiOptions) {
     this.endpoint = `http://${opts.host}:${opts.port ?? 8080}/jsonrpc`;
@@ -129,6 +131,8 @@ export class KodiPlayer implements Player {
     const deadline = Date.now() + 20000;
     while (Date.now() < deadline) {
       if ((await this.activePlayerId()) !== null) {
+        // Leaving the projector playing after the CLI dies is worse than useless.
+        this.unregister ??= onShutdown(() => this.stop());
         if (startAt > 0) await this.seek(startAt);
         return;
       }
@@ -204,6 +208,8 @@ export class KodiPlayer implements Player {
   }
 
   async close(): Promise<void> {
+    this.unregister?.();
+    this.unregister = undefined;
     await this.stop();
   }
 }

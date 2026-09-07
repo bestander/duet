@@ -1,6 +1,7 @@
 import { emitKeypressEvents } from 'node:readline';
 import { readdirSync, statSync } from 'node:fs';
 import { join, resolve, basename, dirname } from 'node:path';
+import { shutdown, onShutdown } from './shutdown.js';
 
 export interface Key { name?: string; ctrl?: boolean; shift?: boolean; sequence?: string }
 
@@ -16,6 +17,17 @@ export const green = (s: string): string => `${ESC}[32m${s}${ESC}[0m`;
 export const yellow = (s: string): string => `${ESC}[33m${s}${ESC}[0m`;
 
 let rawActive = false;
+let unregisterRestore: (() => void) | undefined;
+
+/**
+ * Ctrl-C in raw mode arrives as byte 0x03, not SIGINT, so it must be caught
+ * here. This listener stays attached for the whole session -- a per-prompt
+ * listener would miss every interrupt that lands while the app is busy doing
+ * something other than waiting for a key.
+ */
+function onAnyKey(_s: string, key: Key): void {
+  if (key?.ctrl && key.name === 'c') void shutdown();
+}
 
 /** Put the terminal in raw mode once; every prompt below shares it. */
 export function startInput(): void {
@@ -23,16 +35,21 @@ export function startInput(): void {
   emitKeypressEvents(process.stdin);
   process.stdin.setRawMode(true);
   process.stdin.resume();
+  process.stdin.on('keypress', onAnyKey);
   rawActive = true;
   hideCursor();
+  unregisterRestore = onShutdown(() => { stopInput(); process.stdout.write('\n'); });
 }
 
 export function stopInput(): void {
   if (!rawActive) return;
+  process.stdin.off('keypress', onAnyKey);
   process.stdin.setRawMode(false);
   process.stdin.pause();
   rawActive = false;
   showCursor();
+  unregisterRestore?.();
+  unregisterRestore = undefined;
 }
 
 /**
@@ -48,7 +65,6 @@ export function readKey(timeoutMs?: number): Promise<Key | null> {
     const onKey = (_s: string, key: Key): void => {
       if (timer) clearTimeout(timer);
       process.stdin.off('keypress', onKey);
-      if (key.ctrl && key.name === 'c') { stopInput(); process.exit(0); }
       res(key);
     };
     process.stdin.on('keypress', onKey);

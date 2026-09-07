@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { onShutdown } from './shutdown.js';
 
 export interface AirPlaySecond {
   submits: number;
@@ -70,10 +71,12 @@ export function captureAirPlayStats(seconds: number): { stop: () => Promise<AirP
   });
 
   const timer = seconds > 0 ? setTimeout(() => proc.kill('SIGTERM'), seconds * 1000) : undefined;
+  const unregister = onShutdown(() => { proc.kill('SIGTERM'); });
 
   return {
     stop: async (): Promise<AirPlayStats> => {
       if (timer) clearTimeout(timer);
+      unregister();
       proc.kill('SIGTERM');
       await new Promise((r) => proc.once('exit', r));
       const totals = rows.reduce(

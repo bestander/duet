@@ -2,6 +2,7 @@ import { serveFile, type MediaServer } from './media-server.js';
 import { KodiPlayer } from './players/kodi.js';
 import { MpvPlayer } from './players/mpv.js';
 import { Session } from './session.js';
+import { onShutdown } from './shutdown.js';
 
 export interface PlaybackOptions {
   file: string;
@@ -76,12 +77,17 @@ export async function startPlayback(o: PlaybackOptions): Promise<Playback> {
     logPath: o.logPath,
   });
 
+  // The individual resources register their own teardown; this one exists so
+  // the drift log is flushed rather than truncated mid-line on Ctrl-C.
+  const unregister = onShutdown(() => session.stop());
+
   return {
     session,
     server,
     kodi,
     mpv,
     cleanup: async (): Promise<void> => {
+      unregister();
       await session.stop();
       await Promise.allSettled([mpv.close(), kodi.close(), server.close()]);
     },

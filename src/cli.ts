@@ -14,6 +14,7 @@ import { listDisplays, describeDisplays, AIRPLAY_HELP } from './displays.js';
 import { captureAirPlayStats, formatAirPlayStats } from './airplay.js';
 import { startPlayback } from './playback.js';
 import { runApp } from './app.js';
+import { installSignalHandlers, shutdown, isShuttingDown } from './shutdown.js';
 
 interface Args { _: string[]; [k: string]: string | boolean | string[] }
 
@@ -100,6 +101,7 @@ Keys while playing:
 `;
 
 async function main(): Promise<void> {
+  installSignalHandlers();
   const args = parseArgs(process.argv.slice(2));
   const cmd = args._[0];
 
@@ -536,7 +538,9 @@ function setupKeys(session: Session, cleanup: () => Promise<void>): void {
   let paused = false;
   process.stdin.on('keypress', (_str, key: { name?: string; ctrl?: boolean; sequence?: string }) => {
     void (async () => {
-      if (key.name === 'q' || (key.ctrl && key.name === 'c')) {
+      if (key.ctrl && key.name === 'c') {
+        await shutdown();
+      } else if (key.name === 'q') {
         await cleanup();
         process.exit(0);
       } else if (key.name === 'space') {
@@ -559,6 +563,8 @@ function setupKeys(session: Session, cleanup: () => Promise<void>): void {
 }
 
 main().catch((e: Error) => {
+  // A shutdown in progress tears down mid-flight work; those errors are noise.
+  if (isShuttingDown()) return;
   console.error(`\nerror: ${e.message}`);
   process.exit(1);
 });

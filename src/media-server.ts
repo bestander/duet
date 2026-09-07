@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http';
 import { createReadStream, statSync } from 'node:fs';
 import { basename, extname } from 'node:path';
 import { lanIp } from './net.js';
+import { onShutdown } from './shutdown.js';
 
 const MIME: Record<string, string> = {
   '.mkv': 'video/x-matroska',
@@ -119,6 +120,12 @@ export function serveFile(path: string, opts: { port?: number; host?: string } =
     server.once('error', reject);
     server.listen(port, host, () => {
       const actual = (server.address() as { port: number }).port;
+      const close = (): Promise<void> =>
+        new Promise<void>((res) => {
+          server.closeAllConnections?.();
+          server.close(() => res());
+        });
+      const unregister = onShutdown(close);
       resolve({
         url: `http://${lanIp()}:${actual}/media`,
         port: actual,
@@ -130,11 +137,7 @@ export function serveFile(path: string, opts: { port?: number; host?: string } =
           if (!first || !last || last.t === first.t) return 0;
           return ((last.bytes - first.bytes) * 8) / ((last.t - first.t) / 1000);
         },
-        close: () =>
-          new Promise<void>((res) => {
-            server.closeAllConnections?.();
-            server.close(() => res());
-          }),
+        close: async () => { unregister(); await close(); },
       });
     });
   });

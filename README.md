@@ -82,6 +82,10 @@ Opens a menu:
 
 Settings live in `~/.config/sauna-vlc/config.json`.
 
+Ctrl-C works anywhere, including mid-scan and mid-playback: it stops the
+projector, kills mpv, closes the media server, flushes the drift log and
+restores the terminal. A second Ctrl-C exits immediately if any of that hangs.
+
 The individual commands remain available for scripting and diagnosis:
 
 ```bash
