@@ -6,10 +6,11 @@ import {
   select, browseForVideo, pause, readKey, startInput, stopInput,
   clear, bold, dim, green, yellow, paint, width, progressBar, type Item,
 } from './tui.js';
-import { listDisplays, describeDisplays, AIRPLAY_HELP } from './displays.js';
+import { listDisplays, type Display } from './displays.js';
 import { browse, resolve as resolveSvc, probePort, scanSubnet, classify, SIGNATURE_PORTS, type Host } from './discover.js';
 import { ensureCalibrationClip, haveFfmpeg, SWEEP_SECONDS } from './calibrate.js';
 import { startPlayback, type Playback } from './playback.js';
+import { KodiPlayer } from './players/kodi.js';
 import { fmtTime, now } from './clock.js';
 import { driftBar } from './session.js';
 
@@ -41,55 +42,115 @@ async function findKodiHosts(): Promise<Host[]> {
   return [...hosts.values()].filter((h) => h.ports.has(SIGNATURE_PORTS.kodiHttp));
 }
 
-async function ensureKodi(c: Config): Promise<string | null> {
-  if (c.kodiHost) return c.kodiHost;
-
-  clear();
-  console.log(bold('Finding the projector') + '\n');
-  console.log(dim('Scanning the network for a Kodi that answers ...'));
-  const hosts = await findKodiHosts();
-
-  if (hosts.length === 0) {
-    await pause('No Kodi found', [
-      'Nothing on this network is serving Kodi\'s JSON-RPC on port 8080.',
-      '',
-      'On the projector: open Kodi and leave it in the foreground, set',
-      'Settings > System to Advanced level, then enable all three options',
-      'under Settings > Services > Control.',
-      '',
-      dim('Kodi\'s web server only runs while Kodi is actually running.'),
-    ]);
-    return null;
-  }
-
-  const pick = await select('Which device is the projector?',
-    hosts.map((h) => ({
-      label: h.friendly ?? h.name ?? h.ip,
-      value: h.ip,
-      hint: `${h.ip}${h.model === 'D2333' ? '  Nebula Mars 3' : ''}`,
-    })));
-  if (pick === null) return null;
-
-  c.kodiHost = pick;
-  cfgStore.save(c);
-  return pick;
+export interface Located {
+  /** A Kodi that answered. */
+  host?: string;
+  /** Everything Kodi-shaped found, for when there is a choice to make. */
+  candidates: Host[];
+  display?: { index: number; name: string };
+  displays: Display[];
 }
 
-/** The slave display, and the key its calibration is stored under. */
-async function slaveDisplay(c: Config): Promise<{ index: number; name: string } | null> {
-  const ds = await listDisplays();
-  const index = c.screen ?? (ds.length > 1 ? 1 : 0);
-  const d = ds[index];
-  if (!d) {
-    await pause('Second screen not found', [
-      `Wanted display ${index}, but macOS reports ${ds.length}:`,
-      '',
-      describeDisplays(ds),
-      AIRPLAY_HELP,
-    ]);
-    return null;
+/**
+ * Look for both devices without prompting, so this can run while the user is
+ * still browsing for a file. Discovery is the slow part -- a subnet sweep plus
+ * Bonjour is ~20s -- and choosing a film takes about that long anyway.
+ */
+export async function locateDevices(c: Config): Promise<Located> {
+  const displaysP = listDisplays();
+
+  let host: string | undefined;
+  let candidates: Host[] = [];
+
+  // A known-good address is worth a fast check before falling back to a sweep.
+  if (c.kodiHost) {
+    try {
+      await new KodiPlayer({
+        host: c.kodiHost, port: c.kodiPort, username: c.kodiUser, password: c.kodiPass,
+      }).ping();
+      host = c.kodiHost;
+    } catch {
+      host = undefined;
+    }
   }
-  return { index, name: d.name };
+  if (!host) {
+    candidates = await findKodiHosts();
+    if (candidates.length === 1) host = candidates[0]!.ip;
+  }
+
+  const displays = await displaysP;
+  const index = c.screen ?? (displays.length > 1 ? 1 : 0);
+  const d = displays[index];
+
+  return {
+    host,
+    candidates,
+    // A single display means nothing is being mirrored or extended yet.
+    display: d && displays.length > 1 ? { index, name: d.name } : undefined,
+    displays,
+  };
+}
+
+const KODI_HELP = [
+  '    On the projector, open Kodi and leave it in the foreground.',
+  '    Settings > System: set the level (bottom left) to Advanced.',
+  '    Settings > Services > Control: enable all three remote options.',
+];
+
+const SCREEN_HELP = [
+  '    Control Centre > Screen Mirroring > pick the receiver.',
+  '    Choose "Extended display" so it becomes a second screen.',
+  '    (If macOS only offers mirroring, that works too.)',
+];
+
+/**
+ * Ensure both devices are usable, explaining whatever is missing and
+ * re-checking on demand. Returns null if the user gives up.
+ */
+async function deviceGate(
+  c: Config,
+  prelocated?: Promise<Located>,
+): Promise<{ host: string; display: { index: number; name: string } } | null> {
+  let pending = prelocated;
+
+  for (;;) {
+    const found = await (pending ?? locateDevices(c));
+    pending = undefined;
+
+    // Several projectors: ask, rather than guessing.
+    let host = found.host;
+    if (!host && found.candidates.length > 1) {
+      const pick = await select('Which device is the projector?',
+        found.candidates.map((h) => ({
+          label: h.friendly ?? h.name ?? h.ip,
+          value: h.ip,
+          hint: `${h.ip}${h.model === 'D2333' ? '  Nebula Mars 3' : ''}`,
+        })));
+      if (pick === null) return null;
+      host = pick;
+    }
+
+    if (host && host !== c.kodiHost) { c.kodiHost = host; cfgStore.save(c); }
+
+    if (host && found.display) return { host, display: found.display };
+
+    const lines: string[] = [''];
+    lines.push(host
+      ? `  ${green('✓')} Projector      ${host}`
+      : `  ${yellow('✗')} Projector      not found`);
+    lines.push(found.display
+      ? `  ${green('✓')} Second screen  ${found.display.name}`
+      : `  ${yellow('✗')} Second screen  not found`);
+    lines.push('');
+    if (!host) { lines.push(dim('  Projector:')); lines.push(...KODI_HELP.map(dim)); lines.push(''); }
+    if (!found.display) { lines.push(dim('  Second screen:')); lines.push(...SCREEN_HELP.map(dim)); lines.push(''); }
+
+    const again = await select('Devices not ready' + lines.join('\n'), [
+      { label: 'Check again', value: 'retry' },
+      { label: 'Back to menu', value: 'back' },
+    ], { footer: 'fix the above, then check again' });
+    if (again !== 'retry') return null;
+  }
 }
 
 // ---------------------------------------------------------------- transport
@@ -243,17 +304,20 @@ async function playbackScreen(pb: Playback, title: string, subtitle: string): Pr
 // ---------------------------------------------------------------- flows
 
 async function playMovie(c: Config): Promise<void> {
+  // Kick discovery off first: it takes about as long as choosing a film, so
+  // doing them concurrently makes it free.
+  const locating = locateDevices(c).catch((): Located => ({ candidates: [], displays: [] }));
+
   const start = c.lastDir && existsSync(c.lastDir) ? c.lastDir : process.cwd();
   const file = await browseForVideo(start);
-  if (!file) return;
+  if (!file) { void locating; return; }
   c.lastFile = file;
   c.lastDir = dirname(file);
   cfgStore.save(c);
 
-  const host = await ensureKodi(c);
-  if (!host) return;
-  const display = await slaveDisplay(c);
-  if (!display) return;
+  const devices = await deviceGate(c, locating);
+  if (!devices) return;
+  const { host, display } = devices;
 
   const offset = c.offsets[display.name];
   clear();
@@ -281,10 +345,9 @@ async function playMovie(c: Config): Promise<void> {
 }
 
 async function syncDevices(c: Config): Promise<void> {
-  const host = await ensureKodi(c);
-  if (!host) return;
-  const display = await slaveDisplay(c);
-  if (!display) return;
+  const devices = await deviceGate(c);
+  if (!devices) return;
+  const { host, display } = devices;
 
   if (!(await haveFfmpeg())) {
     await pause('ffmpeg missing', ['The calibration clip is generated with ffmpeg.', '', '  brew install ffmpeg']);

@@ -79,6 +79,27 @@ Opens a menu:
   is saved per receiver, so it survives restarts and is remembered separately
   for each screen you use.
 
+The projector and second screen are located *while you browse*, since a subnet
+sweep plus Bonjour takes about as long as choosing a film. If either is missing
+by the time you pick one, you get this instead of a failure:
+
+```
+Devices not ready
+
+  ✗ Projector      not found
+  ✓ Second screen  MB16AWP
+
+  Projector:
+    On the projector, open Kodi and leave it in the foreground.
+    Settings > System: set the level (bottom left) to Advanced.
+    Settings > Services > Control: enable all three remote options.
+
+  Check again
+  Back to menu
+```
+
+Fix the problem, choose **Check again**, and it re-runs the search.
+
 While playing:
 
 ```
