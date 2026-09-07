@@ -6,6 +6,8 @@ export interface PlayerState {
   rate: number;
   /** False while the player has not yet produced a usable position. */
   ready: boolean;
+  /** Read-ahead buffer level, 0-100, where the player reports one. */
+  cachePercent?: number;
 }
 
 export interface Player {

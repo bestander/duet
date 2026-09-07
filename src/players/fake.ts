@@ -12,6 +12,11 @@ export interface FakeOptions {
   quantize?: number;
   supportsRate?: boolean;
   startAt?: number;
+  /** Freeze playback for `stallFor` seconds, every `stallEvery` seconds. */
+  stallEvery?: number;
+  stallFor?: number;
+  /** Report a buffer level, draining before a stall as a real player would. */
+  reportCache?: boolean;
 }
 
 /**
@@ -26,9 +31,9 @@ export class FakePlayer implements Player {
   private baseWall = now();
   private playing = false;
   private rate = 1;
-  private o: Required<Omit<FakeOptions, 'name' | 'supportsRate'>>;
+  private o: Required<Pick<FakeOptions, 'clockFactor' | 'latency' | 'jitter' | 'quantize' | 'startAt'>>;
 
-  constructor(opts: FakeOptions) {
+  constructor(private opts: FakeOptions) {
     this.name = opts.name;
     this.supportsRate = opts.supportsRate ?? true;
     this.o = {
@@ -41,9 +46,34 @@ export class FakePlayer implements Player {
     this.basePos = this.o.startAt;
   }
 
+  /** Seconds spent frozen so far, so stalls subtract from elapsed playback. */
+  private stalledTotal = 0;
+  private stallStart?: number;
+
+  /** Where in the stall cycle we are, in seconds since the current one began. */
+  private stallPhase(): number | undefined {
+    const { stallEvery, stallFor } = this.opts;
+    if (!stallEvery || !stallFor) return undefined;
+    const t = now() - this.baseWall;
+    const phase = t % stallEvery;
+    return phase < stallFor ? phase : undefined;
+  }
+
   private truePos(): number {
     if (!this.playing) return this.basePos;
-    return this.basePos + (now() - this.baseWall) * this.rate * this.o.clockFactor;
+    const phase = this.stallPhase();
+    // Accumulate frozen time so the position holds still, then resumes from
+    // where it stopped rather than jumping forward.
+    if (phase !== undefined) {
+      if (this.stallStart === undefined) this.stallStart = now();
+      const frozen = now() - this.stallStart;
+      return this.basePos + (now() - this.baseWall - this.stalledTotal - frozen) * this.rate * this.o.clockFactor;
+    }
+    if (this.stallStart !== undefined) {
+      this.stalledTotal += now() - this.stallStart;
+      this.stallStart = undefined;
+    }
+    return this.basePos + (now() - this.baseWall - this.stalledTotal) * this.rate * this.o.clockFactor;
   }
 
   private freeze(): void {
@@ -79,7 +109,12 @@ export class FakePlayer implements Player {
     const playing = this.playing;
     const rate = this.playing ? this.rate : 0;
     await sleep(half);
-    return { pos, playing, rate, ready: true };
+    const phase = this.stallPhase();
+    const cache = this.opts.reportCache
+      // Drain toward zero through the stall, refill quickly after.
+      ? (phase !== undefined ? Math.max(0, 30 - phase * 40) : 100)
+      : undefined;
+    return { pos, playing, rate, ready: true, cachePercent: cache };
   }
 
   async close(): Promise<void> { this.playing = false; }

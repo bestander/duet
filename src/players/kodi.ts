@@ -69,6 +69,8 @@ export class KodiPlayer implements Player {
   private auth?: string;
   private nextId = 1;
   private playerId: number | null = null;
+  /** Whether this Kodi reports cachepercentage. Probed once, then remembered. */
+  private cacheSupported: boolean | undefined = undefined;
 
   constructor(opts: KodiOptions) {
     this.endpoint = `http://${opts.host}:${opts.port ?? 8080}/jsonrpc`;
@@ -166,13 +168,31 @@ export class KodiPlayer implements Player {
     } catch {
       return { pos: NaN, playing: false, rate: 0, ready: false };
     }
+
+    const props = ['time', 'speed', 'totaltime'];
+    if (this.cacheSupported !== false) props.push('cachepercentage');
+
     try {
-      const r = await this.rpc<{ time: KodiTime; speed: number; totaltime: KodiTime }>('Player.GetProperties', {
-        playerid: id,
-        properties: ['time', 'speed', 'totaltime'],
-      });
-      return { pos: toSec(r.time), playing: r.speed !== 0, rate: r.speed, ready: true };
+      const r = await this.rpc<{ time: KodiTime; speed: number; cachepercentage?: number }>(
+        'Player.GetProperties', { playerid: id, properties: props },
+      );
+      if (this.cacheSupported === undefined) {
+        this.cacheSupported = typeof r.cachepercentage === 'number';
+      }
+      return {
+        pos: toSec(r.time),
+        playing: r.speed !== 0,
+        rate: r.speed,
+        ready: true,
+        cachePercent: typeof r.cachepercentage === 'number' ? r.cachepercentage : undefined,
+      };
     } catch (e) {
+      // Kodi rejects the whole request if any property is unknown, so an older
+      // build would fail every poll. Find out once, then stop asking.
+      if (this.cacheSupported === undefined) {
+        this.cacheSupported = false;
+        return this.getState();
+      }
       // Playback ended or the player went away; force a re-lookup next poll.
       this.playerId = null;
       throw e;

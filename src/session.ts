@@ -4,6 +4,14 @@ import { Estimator } from './sync/estimator.js';
 import { SyncController, DEFAULTS, type Action, type ControllerConfig } from './sync/controller.js';
 import type { Player } from './players/types.js';
 
+interface PlayerSample {
+  playing: boolean;
+  ready: boolean;
+  rate: number;
+  pos: number;
+  cachePercent?: number;
+}
+
 export interface SessionOptions {
   master: Player;
   slave: Player;
@@ -13,6 +21,14 @@ export interface SessionOptions {
   config?: ControllerConfig;
   logPath?: string;
   onTick?: (s: TickSummary) => void;
+  /** Live throughput to the master, for context in the log and status line. */
+  throughputBps?: () => number;
+  /** Master position frozen for longer than this counts as a stall, seconds. */
+  stallAfter?: number;
+  /** Buffer level at or below which a stall is treated as imminent, percent. */
+  lowCachePercent?: number;
+  /** Pause the slave through a master stall. Off = the old drift-then-seek behaviour. */
+  mirrorStalls?: boolean;
 }
 
 export interface TickSummary {
@@ -24,6 +40,10 @@ export interface TickSummary {
   commandedRate: number;
   action: Action;
   paused: boolean;
+  cachePercent?: number;
+  throughputMbps?: number;
+  /** True while the slave is held paused to match a stalled master. */
+  parked: boolean;
 }
 
 export class Session {
@@ -41,6 +61,15 @@ export class Session {
   private intendedPlaying = false;
   private masterIdleSince = 0;
   private endReason?: string;
+  /** Raw master position tracking, for detecting a frozen picture. */
+  private lastMasterPos?: number;
+  private lastMasterMoveAt = 0;
+  /** The proactive detector only arms once a healthy buffer has been seen. */
+  private sawHealthyCache = false;
+  private slaveParked = false;
+  private stallCount = 0;
+  /** When to actually resume, once the master's stall has been paid back. */
+  private unparkAt?: number;
 
   constructor(private o: SessionOptions) {
     this.offset = (o.offsetMs ?? 0) / 1000;
@@ -51,7 +80,7 @@ export class Session {
       this.log.write(
         't,master_pos,slave_pos,error_ms,offset_ms,master_rate,slave_rate,' +
         'standing_rate,commanded_rate,master_rms,slave_rms,' +
-        'master_reported_rate,slave_reported_rate,action,reason\n',
+        'master_reported_rate,slave_reported_rate,cache_pct,net_mbps,parked,action,reason\n',
       );
     }
   }
@@ -63,20 +92,96 @@ export class Session {
   nudgeOffsetMs(delta: number): void { this.offset += delta / 1000; }
 
   /** Poll one player, timestamping either side so the reply can be de-latencied. */
-  private async sample(player: Player, est: Estimator): Promise<{ playing: boolean; ready: boolean; rate: number } | null> {
+  private async sample(player: Player, est: Estimator): Promise<PlayerSample | null> {
     const t0 = now();
     try {
       const st = await player.getState();
       const t1 = now();
       // Assume symmetric RTT: the position was true about halfway through.
       if (st.ready && Number.isFinite(st.pos)) est.add({ wall: (t0 + t1) / 2, pos: st.pos });
-      return { playing: st.playing, ready: st.ready, rate: st.rate };
+      return { playing: st.playing, ready: st.ready, rate: st.rate, pos: st.pos, cachePercent: st.cachePercent };
     } catch {
       return null;
     }
   }
 
   get stopReason(): string | undefined { return this.endReason; }
+  get stalls(): number { return this.stallCount; }
+
+  /**
+   * Is the master's picture stopped, or about to be?
+   *
+   * Two signals. The buffer level sees it coming; a frozen position only sees it
+   * after the fact, and cannot react faster than Kodi's ~205ms reporting quantum
+   * allows -- two identical readings are normal and prove nothing, so the
+   * threshold has to sit comfortably above it.
+   */
+  private assessMaster(m: PlayerSample | null, tick: number): { stalled: boolean; reason: string } {
+    if (!m || !m.ready || !m.playing) return { stalled: false, reason: '' };
+
+    if (m.cachePercent !== undefined) {
+      if (m.cachePercent > 50) this.sawHealthyCache = true;
+      // Ignore a low buffer during the initial fill -- only arm once it has been
+      // healthy at least once, otherwise every start looks like a stall.
+      if (this.sawHealthyCache && m.cachePercent <= (this.o.lowCachePercent ?? 3)) {
+        return { stalled: true, reason: `buffer ${m.cachePercent.toFixed(0)}%` };
+      }
+    }
+
+    const frozenFor = tick - this.lastMasterMoveAt;
+    if (this.lastMasterMoveAt > 0 && frozenFor > (this.o.stallAfter ?? 0.45)) {
+      return { stalled: true, reason: `frozen ${frozenFor.toFixed(1)}s` };
+    }
+    return { stalled: false, reason: '' };
+  }
+
+  /**
+   * Mirror a master stall onto the slave instead of letting it run on.
+   *
+   * Without this the slave keeps playing through the master's hiccup, ends up
+   * ahead by the whole stall duration, and gets yanked back with a seek -- a
+   * visible jump on the second screen caused by a problem on the first. Pausing
+   * costs the slave the same time the master lost, so the offset survives and
+   * the residual is only the detection delay, which the rate loop absorbs.
+   */
+  private async mirrorStall(
+    stalled: boolean,
+    m: PlayerSample | null,
+    sl: PlayerSample | null,
+    tick: number,
+  ): Promise<void> {
+    if (!this.intendedPlaying || this.o.mirrorStalls === false) return;
+
+    if (stalled) {
+      this.unparkAt = undefined; // a fresh stall cancels any pending resume
+      if (!this.slaveParked) {
+        this.slaveParked = true;
+        this.stallCount++;
+        await this.o.slave.pause().catch(() => {});
+      }
+      return;
+    }
+
+    if (!this.slaveParked) return;
+
+    // The master is moving again, but resuming now would leave the slave ahead:
+    // it kept playing for however long detection took. Pay that back by staying
+    // parked for exactly the surplus, rather than resuming and seeking it off.
+    if (this.unparkAt === undefined) {
+      const ahead = m && sl && Number.isFinite(m.pos) && Number.isFinite(sl.pos)
+        ? sl.pos - (m.pos + this.offset)
+        : 0;
+      this.unparkAt = tick + Math.min(3, Math.max(0, ahead));
+    }
+    if (tick < this.unparkAt) return;
+
+    this.slaveParked = false;
+    this.unparkAt = undefined;
+    await this.o.slave.play().catch(() => {});
+    this.slaveEst.reset();
+    this.controller.reset();
+    this.holdUntil = now() + 1;
+  }
 
   async pauseBoth(): Promise<void> {
     this.intendedPlaying = false;
@@ -87,6 +192,10 @@ export class Session {
   async playBoth(): Promise<void> {
     this.intendedPlaying = true;
     this.masterIdleSince = 0;
+    this.slaveParked = false;
+    this.unparkAt = undefined;
+    this.lastMasterPos = undefined;
+    this.lastMasterMoveAt = 0;
     await Promise.allSettled([this.o.master.play(), this.o.slave.play()]);
     this.masterEst.reset();
     this.slaveEst.reset();
@@ -127,6 +236,17 @@ export class Session {
         this.sample(this.o.slave, this.slaveEst),
       ]);
 
+      // Track raw movement, not the fitted rate: the fit lags by half its window,
+      // which is far too slow to notice a stall.
+      if (m && Number.isFinite(m.pos)) {
+        if (this.lastMasterPos === undefined || Math.abs(m.pos - this.lastMasterPos) > 1e-3) {
+          this.lastMasterPos = m.pos;
+          this.lastMasterMoveAt = tick;
+        }
+      }
+      const stall = this.assessMaster(m, tick);
+      await this.mirrorStall(stall.stalled, m, s, tick);
+
       // End of media, or someone stopped playback on the device. Without this
       // the master's position resets to 0 while the slave plays on, and the
       // controller faithfully reports a growing multi-second "error".
@@ -145,7 +265,9 @@ export class Session {
       const sf = this.slaveEst.fit();
       let action: Action = { type: 'none', reason: 'warming up' };
 
-      if (mf && sf && m && s) {
+      if (this.slaveParked) {
+        action = { type: 'none', reason: `master stalled -- ${stall.reason}` };
+      } else if (mf && sf && m && s) {
         if (now() < this.holdUntil) {
           action = { type: 'none', reason: 'hold' };
         } else {
@@ -174,6 +296,9 @@ export class Session {
         commandedRate: st.commandedRate,
         action,
         paused: m ? !m.playing : false,
+        cachePercent: m?.cachePercent,
+        throughputMbps: this.o.throughputBps ? this.o.throughputBps() / 1e6 : undefined,
+        parked: this.slaveParked,
       };
       this.lastSummary = summary;
       this.o.onTick?.(summary);
@@ -196,6 +321,9 @@ export class Session {
             sf.rms.toFixed(4),
             (m?.rate ?? NaN).toFixed(3),
             (s?.rate ?? NaN).toFixed(3),
+            m?.cachePercent?.toFixed(0) ?? '',
+            summary.throughputMbps?.toFixed(2) ?? '',
+            this.slaveParked ? '1' : '0',
             action.type,
             JSON.stringify(action.reason),
           ].join(',') + '\n',
@@ -217,11 +345,14 @@ export class Session {
     if (!s) return 'starting...';
     const err = Number.isFinite(s.errorMs) ? s.errorMs : 0;
     const bar = driftBar(err);
-    const state = s.paused ? 'PAUSED' : 'play  ';
+    const state = s.parked ? 'STALL ' : s.paused ? 'PAUSED' : 'play  ';
+    const buf = s.cachePercent !== undefined ? `buf ${s.cachePercent.toFixed(0).padStart(3)}%  ` : '';
+    const net = s.throughputMbps !== undefined ? `${s.throughputMbps.toFixed(1).padStart(5)}Mbps  ` : '';
     return (
       `${state}  ${fmtTime(s.masterPos)}  ${bar} ${err >= 0 ? '+' : ''}${err.toFixed(0).padStart(4)}ms  ` +
       `offset ${s.offsetMs >= 0 ? '+' : ''}${s.offsetMs.toFixed(0)}ms  ` +
-      `rate ${s.commandedRate.toFixed(4)}  ${s.action.type !== 'none' ? s.action.type.toUpperCase() : s.action.reason}`
+      `rate ${s.commandedRate.toFixed(4)}  ${buf}${net}` +
+      `${s.action.type !== 'none' ? s.action.type.toUpperCase() : s.action.reason}`
     );
   }
 }

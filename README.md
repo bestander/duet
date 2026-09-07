@@ -93,6 +93,43 @@ Keys: `space` pause both · `←`/`→` offset ∓10 ms · `,`/`.` offset ∓100
 The status line shows live drift, and every run writes a CSV to `logs/` for
 tuning.
 
+## Buffering and stalls
+
+When the projector's stream hiccups, the naive behaviour is the worst one: the
+slave plays on through the master's stall, ends up ahead by the whole stall
+duration, and gets yanked back with a seek — a visible jump on the second screen
+caused by a problem on the first.
+
+Instead the session **mirrors the stall**: pause the slave, and resume it only
+after paying back the surplus it accumulated while the stall was being detected.
+Detection has two signals — Kodi's `cachepercentage`, which sees a stall coming,
+and a frozen position, which only sees it afterwards and cannot react faster than
+Kodi's ~205 ms reporting quantum allows.
+
+Simulated with a 1.5 s stall every 15 s:
+
+| | mean \|error\| | max | seeks |
+|---|---|---|---|
+| mirroring off | 930.9 ms | 1757 ms | 6 |
+| mirroring on | 154.9 ms | 473 ms | **0** |
+
+With no stalls the behaviour is unchanged (4.7 ms mean, no false positives).
+`--no-mirror-stalls` restores the old behaviour for comparison.
+
+Test it without hardware:
+
+```bash
+npm run sauna -- sim --stall-every 15 --stall-for 1.5 --quantize 205
+```
+
+The complementary lever is on the projector: Kodi's read-ahead cache, set in
+`advancedsettings.xml` (`/sdcard/Android/data/org.xbmc.kodi/files/.kodi/userdata/`
+on Android). Raising `readfactor` from its default of 4.0 speeds recovery, and
+`memorysize` deepens the buffer — note Kodi allocates **3×** that value, so be
+conservative on a device with modest RAM. Usefully, this costs nothing in
+latency: the cache sits ahead of the decoder, so the reported position still
+tracks the renderer and the picture is not pushed later.
+
 ## Diagnosing stutter on the AirPlay screen
 
 Three different faults look identical to the eye. Measure rather than guess:

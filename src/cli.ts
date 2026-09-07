@@ -52,6 +52,8 @@ sauna -- synchronized dual-screen playback
       --poll-hz <n>        master poll rate             (default 8)
       --seconds <n>        stop after n seconds (for bounded test runs)
       --airplay-stats      report macOS AirPlay frame stats when the run ends
+      --no-mirror-stalls   let the slave run through a master stall and seek
+                           afterwards, instead of pausing to match it
       --slave-audio        do not mute the slave (you almost never want this)
       --windowed           do not fullscreen the slave (handy while developing)
       --no-log             skip the CSV drift log
@@ -77,6 +79,8 @@ sauna -- synchronized dual-screen playback
 
   sauna sim [--skew <ppm>] [--latency <ms>] [--offset <ms>]
       Run the controller against two simulated players. No hardware needed.
+      --stall-every <s> --stall-for <s> freezes the master periodically, to
+      exercise stall mirroring.
 
   sauna selftest <file> [--seconds <n>]
       Sync two real mpv windows on this Mac: one reads the file directly, the
@@ -338,6 +342,9 @@ async function sim(args: Args): Promise<void> {
     jitter: num(args.jitter, 20) / 1000,
     quantize: num(args.quantize, 1) / 1000,
     supportsRate: false,
+    stallEvery: num(args['stall-every'], 0) || undefined,
+    stallFor: num(args['stall-for'], 1.5) || undefined,
+    reportCache: args['no-cache-report'] !== true,
   });
   const slave = new FakePlayer({
     name: 'sim-slave',
@@ -355,12 +362,20 @@ async function sim(args: Args): Promise<void> {
     ki: num(args.ki, DEFAULTS.ki),
     deadband: num(args.deadband, DEFAULTS.deadband * 1000) / 1000,
   };
-  const session = new Session({ master, slave, offsetMs: num(args.offset, 0), pollHz: num(args.pollHz, 4), logPath, config });
+  const session = new Session({
+    master, slave, offsetMs: num(args.offset, 0), pollHz: num(args.pollHz, 4), logPath, config,
+    mirrorStalls: args['no-mirror-stalls'] !== true,
+  });
   if (logPath) console.log(`log: ${logPath}\n`);
-  await master.play();
-  await slave.play();
-  const render = setInterval(() => process.stdout.write('\r' + session.statusLine().padEnd(110)), 100);
-  setTimeout(() => { clearInterval(render); console.log('\n\ndone.'); process.exit(0); }, num(args.seconds, 60) * 1000);
+  // Go through playBoth, not the players directly: it is what marks the session
+  // as intending to play, which the stall mirroring keys off.
+  await session.playBoth();
+  const render = setInterval(() => process.stdout.write('\r' + session.statusLine().padEnd(120)), 100);
+  setTimeout(() => {
+    clearInterval(render);
+    console.log(`\n\ndone. ${session.stalls} stall(s) mirrored.`);
+    process.exit(0);
+  }, num(args.seconds, 60) * 1000);
   await session.run();
 }
 
@@ -471,6 +486,8 @@ async function play(args: Args): Promise<void> {
     // averaging down quantisation noise. Polling faster genuinely helps:
     // measured 10.5ms mean error at 2Hz vs 4.1ms at 8Hz, and each RPC is ~8ms.
     pollHz: num(args['poll-hz'], 8),
+    throughputBps: () => server.throughputBps(),
+    mirrorStalls: args['no-mirror-stalls'] !== true,
     logPath,
   });
 
@@ -495,6 +512,9 @@ async function play(args: Args): Promise<void> {
 
   await session.run();
   if (session.stopReason) console.log(`\n${session.stopReason}`);
+  if (session.stalls > 0) {
+    console.log(`${session.stalls} master stall${session.stalls === 1 ? '' : 's'} mirrored onto the slave.`);
+  }
   await cleanup();
   if (airplay) {
     console.log('\nAirPlay pipeline during this session:');
