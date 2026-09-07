@@ -181,7 +181,7 @@ async function transport(pb: Playback, opts: { title: string; subtitle: string; 
     console.log('');
     if (opts.calibrating) {
       console.log(dim('  Watch both screens. Nudge until the two bars line up.'));
-      console.log(dim('  ← → ±10ms   , . ±100ms   space pause   enter save   esc cancel'));
+      console.log(dim('  ↑ ↓ ±50ms   ← → ±10ms   , . ±100ms   space pause   enter save   esc cancel'));
     } else {
       console.log(dim('  space pause   ← → ±10ms   , . ±100ms   r resync   q stop'));
     }
@@ -190,7 +190,9 @@ async function transport(pb: Playback, opts: { title: string; subtitle: string; 
     if (session.stopReason) break;
     if (!key) continue;
 
-    if (key.name === 'left') session.nudgeOffsetMs(-10);
+    if (key.name === 'up') session.nudgeOffsetMs(50);
+    else if (key.name === 'down') session.nudgeOffsetMs(-50);
+    else if (key.name === 'left') session.nudgeOffsetMs(-10);
     else if (key.name === 'right') session.nudgeOffsetMs(10);
     else if (key.sequence === ',') session.nudgeOffsetMs(-100);
     else if (key.sequence === '.') session.nudgeOffsetMs(100);
@@ -223,7 +225,7 @@ interface Scrub { target: number; repeats: number; lastAt: number }
  * gesture rather than one per repeat, which the projector could not keep up
  * with anyway.
  */
-async function playbackScreen(pb: Playback, title: string, subtitle: string): Promise<void> {
+async function playbackScreen(pb: Playback, title: string, subtitle: string): Promise<number> {
   const { session } = pb;
   void session.run();
   await session.playBoth();
@@ -256,7 +258,8 @@ async function playbackScreen(pb: Playback, title: string, subtitle: string): Pr
     paint([
       bold(`  ${title}`),
       dim(`  ${subtitle}`),
-      dim('  space pause · ← → seek 30s (hold to accelerate) · r resync · q quit'),
+      dim('  space pause · ← → seek 30s (hold to accelerate)'),
+      dim('  ↑ ↓ second screen earlier/later 50ms · , . fine 10ms · r resync · q quit'),
       '',
       ...stats,
       '',
@@ -293,12 +296,19 @@ async function playbackScreen(pb: Playback, title: string, subtitle: string): Pr
       if (paused) await session.pauseBoth(); else await session.playBoth();
     } else if (key.name === 'r') {
       await session.resync();
+    } else if (key.name === 'up' || key.name === 'down') {
+      // The slave's target is master + offset, so a larger offset drives the
+      // second screen further ahead in the film and its picture lands sooner.
+      // Up therefore means "earlier", which is what compensates AirPlay delay.
+      session.nudgeOffsetMs(key.name === 'up' ? 50 : -50);
     } else if (key.sequence === ',') session.nudgeOffsetMs(-10);
     else if (key.sequence === '.') session.nudgeOffsetMs(10);
     else if (key.name === 'q' || key.name === 'escape') break;
   }
 
+  const finalOffset = session.offsetMs;
   await pb.cleanup();
+  return finalOffset;
 }
 
 // ---------------------------------------------------------------- flows
@@ -335,13 +345,24 @@ async function playMovie(c: Config): Promise<void> {
     onProgress: (m) => console.log(dim('  ' + m)),
   });
 
-  await playbackScreen(
+  const finalOffset = Math.round(await playbackScreen(
     pb,
     basename(file),
     offset === undefined
-      ? `${display.name}  ·  ${yellow('not calibrated')} — run Sync devices`
+      ? `${display.name}  ·  ${yellow('not calibrated')} — ↑↓ to adjust, or run Sync devices`
       : `${display.name}  ·  offset ${offset >= 0 ? '+' : ''}${offset}ms`,
-  );
+  ));
+
+  if (finalOffset !== (offset ?? 0)) {
+    c.offsets[display.name] = finalOffset;
+    cfgStore.save(c);
+    await pause('Offset updated', [
+      `  ${display.name}: ${green(`${finalOffset >= 0 ? '+' : ''}${finalOffset} ms`)}` +
+        dim(offset === undefined ? '' : `   (was ${offset >= 0 ? '+' : ''}${offset} ms)`),
+      '',
+      dim('  Adjusted during playback and kept for next time.'),
+    ]);
+  }
 }
 
 async function syncDevices(c: Config): Promise<void> {

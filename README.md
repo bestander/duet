@@ -120,6 +120,13 @@ the seek is accumulated locally and committed once — one seek per gesture rath
 than one per repeat, which the projector could not keep up with anyway.
 Playback resumes automatically after a seek.
 
+`↑`/`↓` adjust the offset by 50 ms without leaving the film (`,`/`.` for 10 ms).
+**Up makes the second screen's picture arrive sooner**, which is the direction
+that compensates AirPlay delay — the slave's target is `master + offset`, so a
+larger offset drives it further ahead in the film. Any change is written back to
+the stored calibration for that receiver when you stop, so a correction made
+mid-film is kept.
+
 Settings live in `~/.config/sauna-vlc/config.json`.
 
 Ctrl-C works anywhere, including mid-scan and mid-playback: it stops the
