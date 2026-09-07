@@ -1,0 +1,162 @@
+import { emitKeypressEvents } from 'node:readline';
+import { readdirSync, statSync } from 'node:fs';
+import { join, resolve, basename, dirname } from 'node:path';
+
+export interface Key { name?: string; ctrl?: boolean; shift?: boolean; sequence?: string }
+
+const ESC = '\x1b';
+export const clear = (): void => { process.stdout.write(`${ESC}[2J${ESC}[H`); };
+export const hideCursor = (): void => { process.stdout.write(`${ESC}[?25l`); };
+export const showCursor = (): void => { process.stdout.write(`${ESC}[?25h`); };
+
+export const dim = (s: string): string => `${ESC}[2m${s}${ESC}[0m`;
+export const bold = (s: string): string => `${ESC}[1m${s}${ESC}[0m`;
+export const invert = (s: string): string => `${ESC}[7m${s}${ESC}[0m`;
+export const green = (s: string): string => `${ESC}[32m${s}${ESC}[0m`;
+export const yellow = (s: string): string => `${ESC}[33m${s}${ESC}[0m`;
+
+let rawActive = false;
+
+/** Put the terminal in raw mode once; every prompt below shares it. */
+export function startInput(): void {
+  if (rawActive || !process.stdin.isTTY) return;
+  emitKeypressEvents(process.stdin);
+  process.stdin.setRawMode(true);
+  process.stdin.resume();
+  rawActive = true;
+  hideCursor();
+}
+
+export function stopInput(): void {
+  if (!rawActive) return;
+  process.stdin.setRawMode(false);
+  process.stdin.pause();
+  rawActive = false;
+  showCursor();
+}
+
+/**
+ * Await a single keypress, optionally giving up after `timeoutMs` and
+ * returning null. The timeout lets a caller interleave key handling with
+ * something else it needs to poll, without leaking listeners.
+ *
+ * Ctrl-C always exits, from anywhere.
+ */
+export function readKey(timeoutMs?: number): Promise<Key | null> {
+  return new Promise((res) => {
+    let timer: NodeJS.Timeout | undefined;
+    const onKey = (_s: string, key: Key): void => {
+      if (timer) clearTimeout(timer);
+      process.stdin.off('keypress', onKey);
+      if (key.ctrl && key.name === 'c') { stopInput(); process.exit(0); }
+      res(key);
+    };
+    process.stdin.on('keypress', onKey);
+    if (timeoutMs !== undefined) {
+      timer = setTimeout(() => { process.stdin.off('keypress', onKey); res(null); }, timeoutMs);
+    }
+  });
+}
+
+export interface Item<T> {
+  label: string;
+  value: T;
+  hint?: string;
+  disabled?: boolean;
+}
+
+/**
+ * Arrow-key list picker. Returns null if the user backs out.
+ *
+ * Redraws the whole frame each keystroke -- these lists are short, and a full
+ * repaint avoids a class of cursor-positioning bugs that are tedious to chase.
+ */
+export async function select<T>(
+  title: string,
+  items: Array<Item<T>>,
+  opts: { footer?: string; start?: number } = {},
+): Promise<T | null> {
+  let i = Math.min(Math.max(0, opts.start ?? 0), Math.max(0, items.length - 1));
+  const rows = Math.max(5, (process.stdout.rows ?? 24) - 8);
+
+  for (;;) {
+    clear();
+    console.log(bold(title) + '\n');
+    if (items.length === 0) console.log(dim('  (nothing here)'));
+
+    // Keep the cursor inside a scrolling window for long directories.
+    const from = Math.max(0, Math.min(i - Math.floor(rows / 2), items.length - rows));
+    const to = Math.min(items.length, Math.max(rows, from + rows));
+    if (from > 0) console.log(dim('  ...'));
+    for (let n = Math.max(0, from); n < to; n++) {
+      const it = items[n]!;
+      const text = it.hint ? `${it.label}  ${dim(it.hint)}` : it.label;
+      if (n === i) console.log(invert(` ${it.label} `) + (it.hint ? `  ${dim(it.hint)}` : ''));
+      else console.log(`  ${it.disabled ? dim(text) : text}`);
+    }
+    if (to < items.length) console.log(dim('  ...'));
+    console.log('\n' + dim(opts.footer ?? '↑↓ move · enter select · esc back'));
+
+    const key = await readKey();
+    if (!key) continue;
+    if (key.name === 'up' || key.name === 'k') i = (i - 1 + items.length) % items.length;
+    else if (key.name === 'down' || key.name === 'j') i = (i + 1) % items.length;
+    else if (key.name === 'return' || key.name === 'space') {
+      const it = items[i];
+      if (it && !it.disabled) return it.value;
+    } else if (key.name === 'escape' || key.name === 'q') return null;
+  }
+}
+
+const VIDEO = new Set(['.mkv', '.mp4', '.m4v', '.avi', '.mov', '.webm', '.ts', '.m2ts']);
+const isVideo = (name: string): boolean => VIDEO.has(name.slice(name.lastIndexOf('.')).toLowerCase());
+
+interface Entry { path: string; label: string; dir: boolean; hint?: string }
+
+function listDir(dir: string): Entry[] {
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return []; }
+  const dirs: Entry[] = [];
+  const files: Entry[] = [];
+  for (const name of names.sort((a, b) => a.localeCompare(b))) {
+    if (name.startsWith('.')) continue;
+    const path = join(dir, name);
+    let st;
+    try { st = statSync(path); } catch { continue; }
+    if (st.isDirectory()) dirs.push({ path, label: `${name}/`, dir: true });
+    else if (isVideo(name)) {
+      files.push({ path, label: name, dir: false, hint: `${(st.size / 1e9).toFixed(2)} GB` });
+    }
+  }
+  return [...dirs, ...files];
+}
+
+/** Directory walker that only surfaces folders and video files. */
+export async function browseForVideo(startDir: string): Promise<string | null> {
+  let dir = resolve(startDir);
+  let cursor = 0;
+  for (;;) {
+    const entries = listDir(dir);
+    const items: Array<Item<Entry | 'up'>> = [
+      { label: '../', value: 'up', hint: dirname(dir) === dir ? '' : basename(dirname(dir)) },
+      ...entries.map((e) => ({ label: e.label, value: e, hint: e.hint })),
+    ];
+    const picked = await select(`Choose movie\n${dim(dir)}`, items, {
+      footer: '↑↓ move · enter open/select · ← up a level · esc cancel',
+      start: cursor,
+    });
+    if (picked === null) return null;
+    if (picked === 'up') { cursor = 0; dir = dirname(dir); continue; }
+    if (picked.dir) { cursor = 0; dir = picked.path; continue; }
+    return picked.path;
+  }
+}
+
+/** Blocking message with a single acknowledgement key. */
+export async function pause(title: string, body: string[], footer = 'press any key'): Promise<void> {
+  clear();
+  console.log(bold(title) + '\n');
+  for (const line of body) console.log(line);
+  console.log('\n' + dim(footer));
+  await readKey();
+}

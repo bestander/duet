@@ -12,6 +12,8 @@ import { browse, resolve as resolveSvc, probePort, scanSubnet, classify, SIGNATU
 import { lanIp } from './net.js';
 import { listDisplays, describeDisplays, AIRPLAY_HELP } from './displays.js';
 import { captureAirPlayStats, formatAirPlayStats } from './airplay.js';
+import { startPlayback } from './playback.js';
+import { runApp } from './app.js';
 
 interface Args { _: string[]; [k: string]: string | boolean | string[] }
 
@@ -36,6 +38,9 @@ const num = (v: unknown, d: number): number => {
 
 const USAGE = `
 sauna -- synchronized dual-screen playback
+
+  sauna
+      Interactive menu: choose a movie, calibrate the second screen, play.
 
   sauna play <file.mkv> --kodi <host> [options]
       Serve the file over HTTP, have Kodi on the projector pull it, mirror a
@@ -98,7 +103,8 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const cmd = args._[0];
 
-  if (!cmd || args.help === true || args.h === true) { console.log(USAGE); return; }
+  if (args.help === true || args.h === true) { console.log(USAGE); return; }
+  if (!cmd || cmd === 'menu') return runApp();
 
   if (cmd === 'discover') return discover();
   if (cmd === 'displays') return displays();
@@ -111,6 +117,19 @@ async function main(): Promise<void> {
 
   console.error(`Unknown command: ${cmd}\n${USAGE}`);
   process.exitCode = 1;
+}
+
+interface KodiArgs { host: string; port: number; username?: string; password?: string }
+
+function kodiArgsFrom(args: Args): KodiArgs {
+  const spec = typeof args.kodi === 'string' ? args.kodi : undefined;
+  if (!spec) throw new Error('--kodi <host> is required (the Mars 3 address)');
+  const [h, p] = spec.split(':');
+  const password = typeof args['kodi-pass'] === 'string' ? args['kodi-pass'] : undefined;
+  const username = typeof args['kodi-user'] === 'string'
+    ? args['kodi-user']
+    : password !== undefined ? 'kodi' : undefined;
+  return { host: h!, port: p ? Number(p) : num(args['kodi-port'], 8080), username, password };
 }
 
 function kodiFromArgs(args: Args): KodiPlayer {
@@ -434,62 +453,49 @@ async function play(args: Args): Promise<void> {
   const path = resolve(file);
   if (!existsSync(path)) throw new Error(`No such file: ${path}`);
 
-  const kodi = kodiFromArgs(args);
-  const startAt = num(args.start, 0);
+  const kodiArgs = kodiArgsFrom(args);
+  const windowed = args.windowed === true;
+  const screen = num(args.screen, windowed ? 0 : 1);
 
-  process.stdout.write('Checking Kodi ... ');
-  console.log(await kodi.ping());
-
-  const server = await serveFile(path, { port: num(args.port, 8099) });
-  console.log(`Serving ${path}\n     as ${server.url}`);
-
-  console.log('Opening on the projector ...');
-  await kodi.open(server.url, startAt);
-  await kodi.pause();
-
-  const screen = num(args.screen, args.windowed === true ? 0 : 1);
-  if (args.windowed !== true) {
+  // Check the display before touching the projector: landing silently on the
+  // built-in panel looks exactly like the flag being ignored.
+  if (!windowed) {
     const ds = await listDisplays();
     if (screen >= ds.length) {
-      // Silently landing on the built-in panel looks like the tool ignored you.
       console.error(
         `\n--screen ${screen} was requested, but macOS reports ` +
         `${ds.length} display${ds.length === 1 ? '' : 's'}:\n\n${describeDisplays(ds)}\n${AIRPLAY_HELP}\n`,
       );
-      await kodi.stop();
-      await server.close();
       process.exitCode = 1;
       return;
     }
     console.log(`Slave display: ${ds[screen]?.name ?? `screen ${screen}`}`);
   }
 
-  console.log('Starting local mpv ...');
-  const mpv = new MpvPlayer({
-    source: path, // local read: no reason to round-trip our own bytes over wifi
-    screen,
-    startAt,
-    audio: args['slave-audio'] === true,
-    fullscreen: args.windowed !== true,
-  });
-  await mpv.start();
-
-  const logPath = args.log === false || args['no-log'] === true
+  const logPath = args['no-log'] === true
     ? undefined
     : `logs/drift-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`;
 
-  const session = new Session({
-    master: kodi,
-    slave: mpv,
+  const pb = await startPlayback({
+    file: path,
+    kodiHost: kodiArgs.host,
+    kodiPort: kodiArgs.port,
+    kodiUser: kodiArgs.username,
+    kodiPass: kodiArgs.password,
+    screen,
+    windowed,
     offsetMs: num(args.offset, 0),
+    startAt: num(args.start, 0),
+    port: num(args.port, 8099),
     // Kodi's position only refreshes in ~205ms steps, so the estimator is
     // averaging down quantisation noise. Polling faster genuinely helps:
     // measured 10.5ms mean error at 2Hz vs 4.1ms at 8Hz, and each RPC is ~8ms.
     pollHz: num(args['poll-hz'], 8),
-    throughputBps: () => server.throughputBps(),
     mirrorStalls: args['no-mirror-stalls'] !== true,
     logPath,
+    onProgress: (m) => console.log(m),
   });
+  const { session } = pb;
 
   console.log(`\nBoth loaded and paused. Starting playback.${logPath ? `\nDrift log: ${logPath}` : ''}\n`);
   // Capturing during the real session matters: measuring the mirror on its own
@@ -498,12 +504,11 @@ async function play(args: Args): Promise<void> {
   await sleep(0.5);
   await session.playBoth();
 
-  const render = setInterval(() => process.stdout.write('\r' + session.statusLine().padEnd(110)), 100);
+  const render = setInterval(() => process.stdout.write('\r' + session.statusLine().padEnd(120)), 100);
   const cleanup = async (): Promise<void> => {
     clearInterval(render);
-    await session.stop();
     process.stdout.write('\n');
-    await Promise.allSettled([mpv.close(), kodi.close(), server.close()]);
+    await pb.cleanup();
   };
   setupKeys(session, cleanup);
 

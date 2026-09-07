@@ -67,6 +67,24 @@ running in the foreground** on the projector.
 ## Use
 
 ```bash
+npm run sauna
+```
+
+Opens a menu:
+
+- **Choose movie** — arrow-key file browser, starting where you left off. Only
+  folders and video files are shown.
+- **Sync devices** — finds the projector, checks the second screen, plays a
+  calibration pattern on both, and lets you nudge until they line up. The offset
+  is saved per receiver, so it survives restarts and it is remembered separately
+  for each screen you use.
+- **Start movie** — plays with the saved offset applied.
+
+Settings live in `~/.config/sauna-vlc/config.json`.
+
+The individual commands remain available for scripting and diagnosis:
+
+```bash
 npm run sauna -- play ~/Movies/film.mkv --kodi 192.168.1.74 --screen 1
 ```
 
@@ -261,12 +279,17 @@ correspondingly late.
 ## Calibration
 
 The two display paths have unequal, unmeasured latency (see above), so the loop
-alone cannot put the two pictures together. Once, per setup: play anything,
-watch both screens, and hold `→` until they match. That offset is the number to
-remember.
+alone cannot put the two pictures together. **Sync devices** in the menu handles
+this: it plays a white bar sweeping across both screens every 2 s, and you nudge
+with `←`/`→` until the bars line up. The result is stored per receiver.
 
-The word "roughly constant" is doing real work there and has not been verified —
-whether it holds over a feature-length run is item 4 on the list above.
+Expect to land within about one frame (~42 ms) by eye — at 23.976 fps the bar
+jumps ~25 px per frame, which is the floor. Getting below that is what
+[docs/OPTICAL-SYNC.md](docs/OPTICAL-SYNC.md) is for; filming both screens on a
+phone while calibrating gives you the raw material for it.
+
+The word "roughly constant" is doing real work here and has not been verified —
+whether the offset holds over a feature-length run is item 4 on the list above.
 
 ## Self-test (no projector needed)
 
