@@ -6,6 +6,42 @@ tens of milliseconds.
 
 ---
 
+## 0. Status — what was actually built
+
+*This section is the reconciliation between this plan and the shipped code.
+Where the two disagree, the code is right and this document was wrong.*
+
+**The route changed.** Option A (Chromecast) was ruled out before it was ever
+built: the Default Media Receiver cannot play Matroska at all, whatever codecs
+are inside. Shipped is **option B — Kodi on the Mars 3**, which also turned out
+to have far better telemetry. The table in §2 is left as written for the
+reasoning, but its verdict column has been corrected.
+
+**Measured on hardware:** 18.8 ms mean clock error after convergence, 93% of
+samples within 25 ms, 100% within 40 ms, converging in ~25 s. Two findings the
+simulator could not have produced are recorded in §4.
+
+**Built, but not as planned.** M2 was specified as an Electron tray; it shipped
+as a terminal UI covering the same ground (transport, device discovery, offset
+adjustment, persisted per-receiver offsets, calibration flow). M3's Plex
+browsing was replaced with local file browsing and no Plex code exists.
+
+**Still open, and it gates everything else:** spike 5 was never done. The
+AirPlay path's latency — and crucially whether it is *stable* — has not been
+measured. Every calibration in this design assumes it is a constant. If it
+wanders, no stored offset can work and the answer is hardware (§2 option C), not
+a better controller. See docs/OPTICAL-SYNC.md.
+
+**Known defects in the shipped loop**, none of which explain a large on-screen
+disagreement but all of which make stalls and seeks worse than necessary:
+the integrator winds up while the proportional term is clamped; `masterEst` is
+not reset on stall or unpark, so a frozen segment stays in the fit; the
+controller gains were swept against a 1 ms position quantum when the hardware's
+is ~205 ms; a lost master connection is reported forever with no reconnect and
+no pause; there are no unit tests.
+
+---
+
 ## 1. The core insight
 
 The stated blocker ("can't cast to two remote devices at once") is real but only
@@ -27,7 +63,7 @@ So:
                     │  MacBook Pro                         │
    Plex / file ────▶│  ├─ HTTP media server (range reqs)   │
                     │  ├─ mpv, fullscreen  ────────────────┼── AirPlay ──▶ ASUS MB16AWP
-                    │  └─ sync controller (Electron tray)  │              (the SLAVE)
+                    │  └─ sync controller (terminal UI)    │              (the SLAVE)
                     └───────┬──────────────────────────────┘
                             │ HTTP pull (video bytes)
                             │ Cast / JSON-RPC (control + position)
@@ -54,8 +90,8 @@ So:
 
 | # | Approach | Sync ceiling | Effort | Verdict |
 |---|----------|--------------|--------|---------|
-| A | **Cast-pull to Mars 3 + local mpv on AirPlay'd ASUS** | ~50–150 ms | Medium | **Recommended.** No install on the projector. |
-| B | Sideload Kodi/VLC on Mars 3 (HTTP pull, JSON-RPC) + local mpv | ~30–80 ms | Medium+ | **Fallback / likely endgame** — better telemetry and plays any codec. Same controller, swap one adapter. |
+| A | Cast-pull to Mars 3 + local mpv on AirPlay'd ASUS | ~50–150 ms | Medium | **Rejected.** The Default Media Receiver cannot play Matroska, and 1 s position granularity would cap error at ~100 ms anyway. |
+| B | Kodi on Mars 3 (HTTP pull, JSON-RPC) + local mpv | ~30–80 ms | Medium+ | **Shipped.** Plays any codec, and ms-resolution telemetry is what makes the loop viable. Measured 18.8 ms. |
 | C | Wire the ASUS over USB-C (DP alt mode) | Same, minus all jitter | Low | **Do this if a cable can reach.** Kills the weakest link outright. |
 | D | AirPlay-mirror to both devices | — | — | Doesn't work. This is the problem you hit. |
 | E | Custom GStreamer apps with `GstNetClientClock` | <10 ms, frame-accurate | High | The industrially correct answer (this is how videowalls work). Requires writing an Android app. Overkill. |
@@ -124,7 +160,7 @@ offset ≈ 20–50 ms of drift per 17 minutes. That's slow — a correction ever
 
 ## 4. The sync algorithm
 
-**Position estimation (per player).** Poll at ~2 Hz, timestamping send and
+**Position estimation (per player).** Poll at 8 Hz, timestamping send and
 receive:
 
 ```
@@ -133,7 +169,12 @@ sample = { wall: (t0+t1)/2, pos: reply.position }
 ```
 
 Keep a sliding window of ~10 s of samples and fit a line. The slope is that
-player's *effective rate*, the intercept gives a smoothed position. This matters
+player's *effective rate*, the intercept gives a smoothed position.
+
+(The original plan said 2 Hz. Kodi's position turned out to be quantised to
+~205 ms, so the fit is averaging down quantisation noise and polling faster
+genuinely buys accuracy: simulated at that quantum, 10.5 ms mean error at 2 Hz,
+8.0 at 4 Hz, 4.1 at 8 Hz. Each RPC costs ~8 ms, so 8 Hz is a 6% duty cycle.) This matters
 because Chromecast only refreshes `currentTime` about once a second and quantizes
 it — single samples are far too noisy to close a loop on, but a regression over
 20 of them is smooth and gives you the drift rate for free.
@@ -269,8 +310,13 @@ interface Player {
 ```
 mpv --input-ipc-server=/tmp/sauna.sock --fullscreen --screen=1 \
     --no-audio --keep-open=yes --hwdec=videotoolbox \
-    --video-sync=display-resample --osc=no
+    --video-sync=audio --osc=no
 ```
+
+**Not `--video-sync=display-resample`**, which earlier drafts of this document
+recommended. It slaves playback to the display's refresh clock and ignores
+`speed` outright — measured 1.0009 actual for both 1.008 and 0.992 commanded —
+so the rate control this entire design depends on silently does nothing. See §4.
 
 `--screen=1` targets the AirPlay'd display. Control is newline-delimited JSON:
 `{"command":["set_property","speed",1.02]}`, `{"command":["seek",T,"absolute+exact"]}`.
@@ -292,45 +338,61 @@ develop and unit-test ~80% of the controller offline. Build this early.
 
 ---
 
-## 7. Phase 0 — spikes (do these before writing the app)
+## 7. Phase 0 — spikes
 
-Every one of these can invalidate a design choice. Half a day, total.
+Every one of these can invalidate a design choice. Written to be done before
+building; in practice most were answered during it. Status is marked per item.
 
-1. **Is the Mars 3 discoverable as a Cast receiver?**
-   `dns-sd -B _googlecast._tcp` — should list it.
-2. **Will the Default Media Receiver play your actual media?** This is the
-   biggest risk in route A: it wants H.264 in mp4, and is unreliable with HEVC,
-   AC3/DTS audio, and MKV subtitle tracks — which is a lot of Plex libraries.
-   Test with a real movie file, not a sample. *Failure here → route B.*
-3. **Can you install Kodi (or VLC) on the Mars 3 from Play Store**, enable
+1. **[done]** **Is the Mars 3 discoverable as a Cast receiver?**
+   `dns-sd -B _googlecast._tcp` — should list it. *Yes: advertises as `md=D2333`,
+   port 8009 open. Used for discovery, not playback.*
+2. **[answered from documentation, then moot]** **Will the Default Media
+   Receiver play your actual media?** It wants H.264 in mp4, and is unreliable
+   with HEVC, AC3/DTS audio, and MKV subtitle tracks — which is a lot of Plex
+   libraries. *Answered no without an empirical test: Matroska is unsupported
+   outright, whatever codecs are inside. That took route A off the table and
+   route B became the design.*
+3. **[done]** **Can you install Kodi (or VLC) on the Mars 3 from Play Store**, enable
    "Allow remote control via HTTP", and `curl` a `Player.GetProperties` call?
    Confirms the fallback exists.
-4. **Does the ASUS appear as an AirPlay target, and does macOS offer "Extend
-   Display"** (Control Center → Screen Mirroring → the device → Change)? Apple
+4. **[done]** *Yes to both — it presents itself to macOS as an Apple TV, and
+   Extend works.* **Does the ASUS appear as an AirPlay target, and does macOS
+   offer "Extend Display"** (Control Center → Screen Mirroring → the device → Change)? Apple
    sometimes offers extend only for Apple TV / Mac receivers. *If extend is
    unavailable:* mirror the MacBook's own display instead and run mpv fullscreen
    on it — the Mac shows the movie too, which is harmless.
-5. **Characterize AirPlay latency and jitter to the ASUS.** Play the flash
-   counter, film both screens at 240 fps, count frames. This number decides
-   whether ±40 ms is achievable or whether you should cable it.
-6. **Bandwidth.** One direct-play stream to the projector plus AirPlay mirroring,
-   both on 5 GHz — watch for stutter over 20 minutes.
-7. **Plex direct-play URL** with token: does it play in mpv and cast cleanly?
+5. **[NOT DONE — the critical path]** **Characterize AirPlay latency and jitter
+   to the ASUS.** Play the flash counter, film both screens at 240 fps, count
+   frames. This number decides whether ±40 ms is achievable or whether you
+   should cable it. *Frame drops on the mirror were measured; latency and its
+   stability were not. Every calibration in this design assumes that latency is
+   a constant, and that assumption is still untested.*
+6. **[half done]** **Bandwidth.** One direct-play stream to the projector plus
+   AirPlay mirroring, both on 5 GHz — watch for stutter over 20 minutes. *Each
+   measured alone; the contention case has never been run. `--airplay-stats`
+   exists for exactly this and has never produced a dual-stream reading.*
+7. **[not done]** **Plex direct-play URL** with token: does it play in mpv and
+   cast cleanly? *Superseded for now by local file browsing.*
 
 ---
 
 ## 8. Milestones
 
-- **M0 — Spikes.** As above. Write down the AirPlay offset; it becomes the
-  default calibration constant.
-- **M1 — CLI (`sauna play <file>`).** Media server + cast adapter + mpv adapter +
-  sync loop + CSV drift log. *This is the entire product minus the UI.* Ship and
-  watch a whole movie on it before touching Electron.
-- **M2 — Electron tray.** Transport controls, device pickers, live drift graph,
-  offset slider with ←/→ nudging, persisted per-device offsets.
-- **M3 — Plex browsing** and the calibration flow.
-- **M4 — Robustness.** Reconnect on drop, buffering detection, EOF, resume
-  points, `powerSaveBlocker` so the Mac never sleeps mid-film.
+- **M0 — Spikes.** Mostly closed; see §7. **Spike 5 remains open and is the
+  critical path.**
+- **M1 — CLI (`sauna play <file>`).** *Done.* Media server, Kodi adapter (in
+  place of the planned cast adapter), mpv adapter, sync loop, CSV drift log.
+- **M2 — ~~Electron tray~~ terminal UI.** *Done, in a different form.* Menu,
+  arrow-key file browser, guided calibration, live playback screen with scrub
+  bar and stats, seek with hold-to-accelerate, per-receiver offsets persisted to
+  `~/.config/sauna-vlc/config.json`, Ctrl-C that cleans up. Electron was never
+  started and is no longer the plan.
+- **M3 — ~~Plex browsing~~ + calibration flow.** *Calibration done; Plex not
+  built* — local file browsing replaced it, and no Plex code exists.
+- **M4 — Robustness.** *Partial.* Done: buffering detection, stall mirroring,
+  EOF, graceful shutdown. Missing: reconnect on drop, resume points, and sleep
+  prevention (`caffeinate`/`powerSaveBlocker`) — the Mac can still sleep
+  mid-film.
 
 Kill criteria worth agreeing up front: if after M0 the AirPlay jitter to the
 ASUS exceeds ±100 ms, cable the ASUS (option C) rather than trying to out-engineer
