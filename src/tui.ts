@@ -227,3 +227,122 @@ export function progressBar(
     ']'
   );
 }
+
+const SPIN = ['|', '/', '-', '\\'] as const;
+
+/**
+ * Full-screen spinner for a long wait with no steps yet (device discovery).
+ * Stop it before any other prompt, or the interval will keep painting over it.
+ */
+export function showBusy(title: string, lines: string[]): { stop: () => void } {
+  let i = 0;
+  const draw = (): void => {
+    const spin = SPIN[i++ % SPIN.length];
+    paint([
+      bold(`  ${title}`),
+      '',
+      `  ${spin}  ${lines[0] ?? ''}`,
+      ...lines.slice(1).map((l) => `     ${l}`),
+      '',
+      dim('  ctrl-c cancel'),
+    ]);
+  };
+  draw();
+  const timer = setInterval(draw, 120);
+  return {
+    stop: (): void => { clearInterval(timer); },
+  };
+}
+
+export type StepState = 'wait' | 'run' | 'done' | 'fail';
+
+export interface ProgressStep {
+  id: string;
+  label: string;
+}
+
+/**
+ * Live checklist. `go(id)` marks that step running and earlier ones done.
+ * A timer spins the active row so a 20s capture does not look frozen.
+ */
+export class StepProgress {
+  private spin = 0;
+  private timer?: ReturnType<typeof setInterval>;
+  private state = new Map<string, { status: StepState; detail?: string }>();
+
+  constructor(
+    private title: string,
+    private steps: ProgressStep[],
+    private footnote = 'ctrl-c cancel',
+  ) {
+    for (const s of steps) this.state.set(s.id, { status: 'wait' });
+  }
+
+  start(): void {
+    this.timer = setInterval(() => { this.spin++; this.draw(); }, 120);
+    this.draw();
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
+  }
+
+  go(id: string, detail?: string): void {
+    const idx = this.steps.findIndex((s) => s.id === id);
+    if (idx < 0) return;
+    this.steps.forEach((s, i) => {
+      const cur = this.state.get(s.id)!;
+      if (i < idx && cur.status !== 'fail') this.state.set(s.id, { status: 'done', detail: cur.detail });
+      else if (i === idx) this.state.set(s.id, { status: 'run', detail });
+      else this.state.set(s.id, { status: 'wait' });
+    });
+    this.draw();
+  }
+
+  detail(id: string, detail: string): void {
+    const cur = this.state.get(id);
+    if (!cur) return;
+    this.state.set(id, { ...cur, detail });
+    this.draw();
+  }
+
+  done(id: string, detail?: string): void {
+    const cur = this.state.get(id);
+    if (!cur) return;
+    this.state.set(id, { status: 'done', detail: detail ?? cur.detail });
+    this.draw();
+  }
+
+  fail(id: string, detail?: string): void {
+    const cur = this.state.get(id);
+    if (!cur) return;
+    this.state.set(id, { status: 'fail', detail: detail ?? cur.detail });
+    this.stop();
+    this.draw();
+  }
+
+  failActive(detail?: string): void {
+    const running = this.steps.find((s) => this.state.get(s.id)?.status === 'run');
+    if (running) this.fail(running.id, detail);
+    else this.stop();
+  }
+
+  private draw(): void {
+    const spin = SPIN[this.spin % SPIN.length];
+    const rows: string[] = [bold(`  ${this.title}`), ''];
+    for (const s of this.steps) {
+      const st = this.state.get(s.id)!;
+      const mark =
+        st.status === 'done' ? green('✓') :
+        st.status === 'fail' ? yellow('x') :
+        st.status === 'run' ? spin :
+        dim('·');
+      const label = st.status === 'wait' ? dim(s.label) : s.label;
+      const extra = st.detail ? dim(`  ${st.detail}`) : '';
+      rows.push(`  ${mark}  ${label}${extra}`);
+    }
+    rows.push('', dim(`  ${this.footnote}`));
+    paint(rows);
+  }
+}

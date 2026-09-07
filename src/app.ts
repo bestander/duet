@@ -4,11 +4,16 @@ import * as cfgStore from './config.js';
 import type { Config } from './config.js';
 import {
   select, browseForVideo, pause, readKey, startInput, stopInput,
-  clear, bold, dim, green, yellow, paint, width, progressBar, type Item,
+  clear, bold, dim, green, yellow, paint, width, progressBar, showBusy, StepProgress, type Item,
 } from './tui.js';
 import { listDisplays, type Display } from './displays.js';
-import { browse, resolve as resolveSvc, probePort, scanSubnet, classify, SIGNATURE_PORTS, type Host } from './discover.js';
+import { browse, resolve as resolveSvc, probePort, scanSubnet, SIGNATURE_PORTS, type Host } from './discover.js';
 import { ensureCalibrationClip, haveFfmpeg, SWEEP_SECONDS } from './calibrate.js';
+import { ensureOpticalClip } from './optical/clip.js';
+import { listCameras, resolveCamera } from './optical/camera.js';
+import { measureOptical, OpticalCancelled } from './optical/run.js';
+import { formatLabelPreview } from './optical/preview.js';
+import { spawn } from 'node:child_process';
 import { startPlayback, type Playback } from './playback.js';
 import { KodiPlayer } from './players/kodi.js';
 import { fmtTime, now } from './clock.js';
@@ -103,6 +108,18 @@ const SCREEN_HELP = [
   '    (If macOS only offers mirroring, that works too.)',
 ];
 
+async function locateWithBusy(c: Config): Promise<Located> {
+  const busy = showBusy('Sync devices', [
+    'Looking for the projector and second screen.',
+    dim('Subnet scan and Bonjour — about 20 seconds.'),
+  ]);
+  try {
+    return await locateDevices(c);
+  } finally {
+    busy.stop();
+  }
+}
+
 /**
  * Ensure both devices are usable, explaining whatever is missing and
  * re-checking on demand. Returns null if the user gives up.
@@ -111,10 +128,10 @@ async function deviceGate(
   c: Config,
   prelocated?: Promise<Located>,
 ): Promise<{ host: string; display: { index: number; name: string } } | null> {
-  let pending = prelocated;
+  let pending: Promise<Located> | undefined = prelocated ?? locateWithBusy(c);
 
   for (;;) {
-    const found = await (pending ?? locateDevices(c));
+    const found = await (pending ?? locateWithBusy(c));
     pending = undefined;
 
     // Several projectors: ask, rather than guessing.
@@ -150,6 +167,7 @@ async function deviceGate(
       { label: 'Back to menu', value: 'back' },
     ], { footer: 'fix the above, then check again' });
     if (again !== 'retry') return null;
+    pending = locateWithBusy(c);
   }
 }
 
@@ -371,10 +389,160 @@ async function syncDevices(c: Config): Promise<void> {
   const { host, display } = devices;
 
   if (!(await haveFfmpeg())) {
-    await pause('ffmpeg missing', ['The calibration clip is generated with ffmpeg.', '', '  brew install ffmpeg']);
+    await pause('ffmpeg missing', ['Calibration uses ffmpeg to generate the test clip and to read the camera.', '', '  brew install ffmpeg']);
     return;
   }
 
+  const mode = await select('Sync devices', [
+    { label: 'Mac camera', value: 'camera', hint: 'automatic, about a minute' },
+    { label: 'By eye', value: 'eye', hint: 'sweeping bar, nudge with arrows' },
+  ], { footer: '↑↓ move · enter select · esc back' });
+  if (mode === null) return;
+  if (mode === 'eye') return syncByEye(c, host, display);
+  return syncByCamera(c, host, display);
+}
+
+async function syncByCamera(
+  c: Config,
+  host: string,
+  display: { index: number; name: string },
+): Promise<void> {
+  const listing = showBusy('Sync devices', [
+    'Looking for cameras.',
+    dim('ffmpeg is listing AVFoundation devices.'),
+  ]);
+  let cameras;
+  try {
+    cameras = await listCameras();
+  } catch (e) {
+    listing.stop();
+    await pause('Camera list failed', [(e as Error).message]);
+    return;
+  }
+  listing.stop();
+  if (cameras.length === 0) {
+    await pause('No camera', [
+      'ffmpeg did not list any AVFoundation video devices.',
+      'Continuity Camera: unlock the iPhone, same Apple ID, and look again.',
+    ]);
+    return;
+  }
+
+  let cam = cameras[0]!;
+  if (cameras.length > 1) {
+    const picked = await select('Which camera?', cameras.map((d) => ({
+      label: d.name,
+      value: String(d.index),
+      hint: `[${d.index}]`,
+    })));
+    if (picked === null) return;
+    cam = resolveCamera(picked, cameras);
+  }
+
+  await pause('Mac camera', [
+    `  Projector     ${host}`,
+    `  Second screen ${display.name}`,
+    `  Camera        ${cam.name}`,
+    '',
+    'The projector will BLINK then freeze on a red PROJECTOR card. Then the',
+    'second screen blinks and freezes on a green SECOND SCREEN card. If a',
+    'screen stays black, the camera is not the problem — that player is.',
+    '',
+    'Point the camera at both screens, side by side, same height. Dim lights.',
+    'Turn off projector dynamic contrast / eco / interpolation.',
+  ], 'press any key to start');
+
+  const prog = new StepProgress('Sync devices', [
+    { id: 'clip', label: 'Optical clip' },
+    { id: 'players', label: 'Open on both screens' },
+    { id: 'label-master', label: 'Label projector' },
+    { id: 'label-slave', label: 'Label second screen' },
+    { id: 'lock-1', label: 'Lock clocks · 10s ramp' },
+    { id: 'cap-1', label: 'Watch 10s ramp' },
+    { id: 'lock-2', label: 'Lock clocks · 1s ramp' },
+    { id: 'cap-2', label: 'Watch 1s ramp' },
+    { id: 'check', label: 'Check leftover' },
+  ]);
+  prog.start();
+  prog.go('clip', 'checking');
+
+  let pb: Playback | undefined;
+  try {
+    const clip = await ensureOpticalClip((m) => prog.detail('clip', m));
+    prog.done('clip', 'ready');
+    prog.go('players', 'starting');
+
+    pb = await startPlayback({
+      file: clip,
+      kodiHost: host,
+      kodiPort: c.kodiPort,
+      kodiUser: c.kodiUser,
+      kodiPass: c.kodiPass,
+      screen: display.index,
+      offsetMs: 0,
+      onProgress: (m) => prog.detail('players', m),
+    });
+    prog.done('players', 'loaded, paused');
+
+    const r = await measureOptical(pb, cam.index, ({ phase, detail }) => {
+      prog.go(phase, detail);
+    }, {
+      slaveName: display.name,
+      confirm: async (preview) => {
+        prog.stop();
+        spawn('open', ['-g', preview.imagePath], { stdio: 'ignore' }).on('error', () => {});
+        const choice = await select(
+          'Camera sees two screens?\n\n' + formatLabelPreview(preview).join('\n'),
+          [
+            { label: 'Looks right — continue', value: 'ok' as const },
+            { label: 'Retry labeling', value: 'retry' as const, hint: 'reposition the camera first' },
+            { label: 'Cancel', value: 'abort' as const },
+          ],
+          { footer: 'Look at the screens: RED=projector GREEN=second · enter select' },
+        );
+        if (choice === null || choice === 'abort') return 'abort';
+        prog.start();
+        if (choice === 'retry') prog.go('label-master', 'retrying');
+        else prog.go('lock-1', 'waiting for clocks');
+        return choice;
+      },
+    });
+    prog.done('check', `leftover ${r.checkMs.toFixed(0)}ms`);
+    prog.stop();
+    await pb.cleanup();
+    pb = undefined;
+    c.offsets[display.name] = Math.round(r.offsetMs);
+    cfgStore.save(c);
+    await pause('Saved', [
+      `  ${display.name}: ${green(`${r.offsetMs >= 0 ? '+' : ''}${Math.round(r.offsetMs)} ms`)}`,
+      '',
+      dim(`  10s stage ${r.stage10Ms.toFixed(0)}ms  ·  1s residual ${r.residual1Ms.toFixed(0)}ms  ·  leftover ${r.checkMs.toFixed(0)}ms`),
+      dim(`  correlation r=${r.r10.toFixed(2)} / ${r.r1.toFixed(2)}`),
+      dim(`  traces: ${r.logPath}`),
+      dim(`  stored in ${cfgStore.configPath()}`),
+    ]);
+  } catch (e) {
+    if (e instanceof OpticalCancelled) {
+      prog.stop();
+      if (pb) await pb.cleanup();
+      return;
+    }
+    const msg = (e as Error).message;
+    prog.failActive(msg);
+    if (pb) await pb.cleanup();
+    await pause('Camera calibration failed', [
+      `  ${msg}`,
+      '',
+      dim('  You can retry, or use Sync devices → By eye.'),
+    ]);
+  }
+}
+
+async function syncByEye(
+  c: Config,
+  host: string,
+  display: { index: number; name: string },
+): Promise<void> {
   await pause('Sync devices', [
     `  Projector    ${host}`,
     `  Second screen ${display.name}  (--screen ${display.index})`,
@@ -383,18 +551,18 @@ async function syncDevices(c: Config): Promise<void> {
     'Position both screens so you can see them at the same time, then nudge',
     'until the two bars line up.',
     '',
-    yellow('  Optional, for a more accurate result later:'),
-    '  Film both screens together on a phone at the highest frame rate it',
-    '  offers. Stepping through that footage resolves offsets far finer than',
-    '  the eye can, and the recording is the raw material for the automatic',
-    '  measurement described in docs/OPTICAL-SYNC.md.',
-    '',
     dim('  By eye, expect to land within about one frame (~42ms).'),
   ], 'press any key to start');
 
-  clear();
-  console.log(bold('Sync devices') + '\n');
-  const clip = await ensureCalibrationClip((m) => console.log(dim('  ' + m)));
+  const prog = new StepProgress('Sync devices', [
+    { id: 'clip', label: 'Calibration clip' },
+    { id: 'players', label: 'Open on both screens' },
+  ]);
+  prog.start();
+  prog.go('clip');
+  const clip = await ensureCalibrationClip((m) => prog.detail('clip', m));
+  prog.done('clip', 'ready');
+  prog.go('players', 'starting');
 
   const pb = await startPlayback({
     file: clip,
@@ -404,8 +572,10 @@ async function syncDevices(c: Config): Promise<void> {
     kodiPass: c.kodiPass,
     screen: display.index,
     offsetMs: c.offsets[display.name] ?? 0,
-    onProgress: (m) => console.log(dim('  ' + m)),
+    onProgress: (m) => prog.detail('players', m),
   });
+  prog.done('players', 'loaded');
+  prog.stop();
 
   const r = await transport(pb, {
     title: 'Sync devices',

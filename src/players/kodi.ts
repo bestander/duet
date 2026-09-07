@@ -160,6 +160,17 @@ export class KodiPlayer implements Player {
     await this.rpc('Player.Seek', { playerid: await this.id(), value: { time: toKodiTime(sec) } });
   }
 
+  /** On-screen toast. Small, but survives when the picture is a flat colour. */
+  async osd(text: string, ms = 6000): Promise<void> {
+    try {
+      await this.rpc('GUI.ShowNotification', {
+        title: 'sauna',
+        message: text,
+        displaytime: ms,
+      });
+    } catch { /* older Kodi builds omit this */ }
+  }
+
   async setRate(): Promise<void> {
     // Deliberately a no-op: Kodi cannot do fine rate control, and the master
     // must free-run anyway. Throwing here would just make callers special-case it.

@@ -1,0 +1,142 @@
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { onShutdown } from '../shutdown.js';
+import { FRAME_H, FRAME_W } from './image.js';
+
+const exec = promisify(execFile);
+
+export interface Camera {
+  index: number;
+  name: string;
+}
+
+export const CAPTURE_FPS = 30;
+
+const CAMERA_HELP =
+  'macOS blocked the camera. System Settings → Privacy & Security → Camera, ' +
+  'and enable the app running sauna (Terminal, iTerm, Cursor, …).';
+
+export async function listCameras(): Promise<Camera[]> {
+  let stderr = '';
+  try {
+    const r = await exec('ffmpeg', [
+      '-hide_banner', '-f', 'avfoundation', '-list_devices', 'true', '-i', '',
+    ], { timeout: 8000 });
+    stderr = r.stderr;
+  } catch (e) {
+    const err = e as { stderr?: string; message?: string };
+    stderr = err.stderr ?? '';
+    if (!stderr) {
+      if ((err as { code?: string }).code === 'ENOENT') {
+        throw new Error('ffmpeg not found — brew install ffmpeg');
+      }
+      throw new Error(err.message ?? String(e));
+    }
+  }
+
+  const cameras: Camera[] = [];
+  let inVideo = false;
+  for (const line of stderr.split('\n')) {
+    if (/AVFoundation video devices/i.test(line)) {
+      inVideo = true;
+      continue;
+    }
+    if (/AVFoundation audio devices/i.test(line)) break;
+    if (!inVideo) continue;
+    const m = /\[(\d+)\]\s+(.+)$/.exec(line);
+    if (!m) continue;
+    cameras.push({ index: Number(m[1]), name: m[2]!.trim() });
+  }
+  return cameras;
+}
+
+export function resolveCamera(spec: string | undefined, cameras: Camera[]): Camera {
+  if (cameras.length === 0) {
+    throw new Error('ffmpeg sees no cameras. Is this a Mac with AVFoundation?');
+  }
+  if (spec === undefined || spec === '') return cameras[0]!;
+  const asNum = Number(spec);
+  if (Number.isInteger(asNum) && asNum >= 0) {
+    const byIndex = cameras.find((c) => c.index === asNum);
+    if (byIndex) return byIndex;
+    throw new Error(`no camera index ${spec}. Run sauna cameras.`);
+  }
+  const lower = spec.toLowerCase();
+  const byName = cameras.find((c) => c.name.toLowerCase().includes(lower));
+  if (byName) return byName;
+  throw new Error(`no camera matching "${spec}". Run sauna cameras.`);
+}
+
+export async function captureGray(
+  cameraIndex: number,
+  seconds: number,
+  onTick?: (elapsedSec: number, totalSec: number) => void,
+  onFrame?: (frame: Uint8Array) => void,
+): Promise<Uint8Array[]> {
+  const frameSize = FRAME_W * FRAME_H;
+  const args = [
+    '-hide_banner', '-loglevel', 'error',
+    '-f', 'avfoundation',
+    '-framerate', String(CAPTURE_FPS),
+    '-i', `${cameraIndex}:none`,
+    '-an',
+    '-t', seconds.toFixed(2),
+    '-vf', `scale=${FRAME_W}:${FRAME_H}:force_original_aspect_ratio=decrease,` +
+      `pad=${FRAME_W}:${FRAME_H}:(ow-iw)/2:(oh-ih)/2,format=gray`,
+    '-f', 'rawvideo', 'pipe:1',
+  ];
+
+  const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  const unregister = onShutdown(() => { proc.kill('SIGKILL'); });
+  let stderr = '';
+  proc.stderr?.on('data', (d: Buffer) => { stderr += d.toString(); });
+
+  const chunks: Buffer[] = [];
+  let leftover = Buffer.alloc(0);
+  proc.stdout.on('data', (d: Buffer) => {
+    chunks.push(d);
+    if (!onFrame) return;
+    leftover = Buffer.concat([leftover, d]);
+    while (leftover.length >= frameSize) {
+      onFrame(Uint8Array.from(leftover.subarray(0, frameSize)));
+      leftover = leftover.subarray(frameSize);
+    }
+  });
+
+  const t0 = Date.now();
+  onTick?.(0, seconds);
+  const ticker = onTick
+    ? setInterval(() => onTick(Math.min(seconds, (Date.now() - t0) / 1000), seconds), 200)
+    : undefined;
+
+  const code: number = await new Promise((resolve, reject) => {
+    proc.once('error', (e) => reject(new Error(
+      e.message.includes('ENOENT') ? 'ffmpeg not found — brew install ffmpeg' : e.message,
+    )));
+    proc.once('close', (c) => resolve(c ?? 1));
+  });
+  if (ticker) clearInterval(ticker);
+  onTick?.(seconds, seconds);
+  unregister();
+
+  if (code !== 0) {
+    if (/not permitted|permission|Cannot open|Input\/output error/i.test(stderr)) {
+      throw new Error(CAMERA_HELP);
+    }
+    throw new Error(stderr.trim() || `ffmpeg camera capture exited ${code}`);
+  }
+
+  const buf = Buffer.concat(chunks);
+  const n = Math.floor(buf.length / frameSize);
+  if (n < 5) {
+    throw new Error(
+      (stderr.trim() ? stderr.trim() + '\n' : '') +
+        `camera produced ${n} frames (need more than a handful). ${CAMERA_HELP}`,
+    );
+  }
+  const frames: Uint8Array[] = [];
+  for (let i = 0; i < n; i++) {
+    frames.push(Uint8Array.from(buf.subarray(i * frameSize, (i + 1) * frameSize)));
+  }
+  return frames;
+}

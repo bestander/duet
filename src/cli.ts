@@ -15,6 +15,13 @@ import { captureAirPlayStats, formatAirPlayStats } from './airplay.js';
 import { startPlayback } from './playback.js';
 import { runApp } from './app.js';
 import { installSignalHandlers, shutdown, isShuttingDown } from './shutdown.js';
+import * as cfgStore from './config.js';
+import { haveFfmpeg } from './calibrate.js';
+import { ensureOpticalClip } from './optical/clip.js';
+import { listCameras, resolveCamera } from './optical/camera.js';
+import { measureOptical } from './optical/run.js';
+import { formatLabelPreview } from './optical/preview.js';
+import { selftestCorrelate } from './optical/correlate.js';
 
 interface Args { _: string[]; [k: string]: string | boolean | string[] }
 
@@ -77,8 +84,16 @@ sauna -- synchronized dual-screen playback
       Read macOS's own AirPlay pipeline counters, which separate encoder stalls
       from transport back-pressure. Run it while something is mirroring.
 
+  sauna cameras
+      List Mac cameras ffmpeg can open (built-in, Continuity Camera, USB).
+
   sauna displays
       List the displays macOS currently has, with the --screen index for each.
+
+  sauna optical [--camera <index|name>] [--kodi <host>] [--screen <n>]
+      Calibrate the on-screen offset with the Mac camera. Writes the same
+      per-receiver constant as Sync devices. --selftest checks the correlator
+      with a synthetic delay (no camera).
 
   sauna probe --kodi <host>
       Check that Kodi answers and report its version.
@@ -110,6 +125,8 @@ async function main(): Promise<void> {
 
   if (cmd === 'discover') return discover();
   if (cmd === 'displays') return displays();
+  if (cmd === 'cameras') return camerasCmd();
+  if (cmd === 'optical') return optical(args);
   if (cmd === 'airplay-stats') return airplayStats(args);
   if (cmd === 'screentest') return screentest(args);
   if (cmd === 'probe') return probe(args);
@@ -263,6 +280,90 @@ async function displays(): Promise<void> {
   console.log(`${ds.length} display${ds.length === 1 ? '' : 's'}:\n`);
   console.log(describeDisplays(ds));
   if (ds.length < 2) console.log(AIRPLAY_HELP);
+}
+
+async function camerasCmd(): Promise<void> {
+  const cams = await listCameras();
+  if (cams.length === 0) {
+    console.log('No AVFoundation cameras. Unlock an iPhone on the same Apple ID for Continuity Camera.');
+    return;
+  }
+  console.log(`${cams.length} camera${cams.length === 1 ? '' : 's'}:\n`);
+  for (const c of cams) console.log(`  [${c.index}]  ${c.name}`);
+  console.log('\n  sauna optical --camera 0');
+  console.log('  Continuity Camera appears here when the iPhone is unlocked nearby.');
+}
+
+async function optical(args: Args): Promise<void> {
+  if (args.selftest === true) {
+    selftestCorrelate();
+    console.log('optical correlator ok (recovered a 83ms synthetic delay)');
+    return;
+  }
+  if (!(await haveFfmpeg())) throw new Error('ffmpeg not found — brew install ffmpeg');
+
+  const c = cfgStore.load();
+  const kodiSpec = typeof args.kodi === 'string' ? args.kodi : c.kodiHost;
+  if (!kodiSpec) throw new Error('--kodi <host> is required (or set it once via the menu)');
+  const [h, p] = kodiSpec.split(':');
+  const password = typeof args['kodi-pass'] === 'string' ? args['kodi-pass'] : c.kodiPass;
+  const username = typeof args['kodi-user'] === 'string'
+    ? args['kodi-user']
+    : password !== undefined ? (c.kodiUser ?? 'kodi') : c.kodiUser;
+  const screen = num(args.screen, c.screen ?? 1);
+
+  const ds = await listDisplays();
+  if (screen >= ds.length) {
+    throw new Error(`--screen ${screen} does not exist.\n\n${describeDisplays(ds)}`);
+  }
+  const displayName = ds[screen]?.name ?? `screen ${screen}`;
+
+  const cams = await listCameras();
+  const camSpec = typeof args.camera === 'string' ? args.camera : undefined;
+  const cam = resolveCamera(camSpec, cams);
+  console.log(`Camera: ${cam.name}  [${cam.index}]`);
+  console.log(`Slave display: ${displayName}`);
+  console.log('Point the camera at both screens, side by side, same height.\n');
+
+  const clip = await ensureOpticalClip((m) => console.log(m));
+  const pb = await startPlayback({
+    file: clip,
+    kodiHost: h!,
+    kodiPort: p ? Number(p) : num(args['kodi-port'], c.kodiPort ?? 8080),
+    kodiUser: username,
+    kodiPass: password,
+    screen,
+    offsetMs: 0,
+    onProgress: (m) => console.log(m),
+  });
+
+  try {
+    let lastPhase = '';
+    const r = await measureOptical(pb, cam.index, ({ phase, detail }) => {
+      if (phase !== lastPhase) {
+        lastPhase = phase;
+        process.stdout.write('\n');
+      }
+      process.stdout.write(`\r  ${phase}: ${detail}`.padEnd(80));
+    }, {
+      slaveName: displayName,
+      confirm: async (preview) => {
+        process.stdout.write('\n\n');
+        console.log(formatLabelPreview(preview).join('\n'));
+        console.log(`  preview ${preview.imagePath}`);
+        console.log('');
+        return 'ok';
+      },
+    });
+    process.stdout.write('\n');
+    c.offsets[displayName] = Math.round(r.offsetMs);
+    cfgStore.save(c);
+    console.log(`\nsaved ${displayName}: ${r.offsetMs >= 0 ? '+' : ''}${Math.round(r.offsetMs)} ms`);
+    console.log(`  10s ${r.stage10Ms.toFixed(0)}ms  1s residual ${r.residual1Ms.toFixed(0)}ms  leftover ${r.checkMs.toFixed(0)}ms`);
+    console.log(`  r=${r.r10.toFixed(2)}/${r.r1.toFixed(2)}  ${r.logPath}`);
+  } finally {
+    await pb.cleanup();
+  }
 }
 
 async function discover(): Promise<void> {

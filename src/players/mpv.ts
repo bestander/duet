@@ -176,6 +176,13 @@ export class MpvPlayer implements Player {
     await this.command(['seek', sec, 'absolute+exact']);
   }
 
+  async osd(text: string, ms = 6000): Promise<void> {
+    try {
+      await this.set_('osd-font-size', 72);
+      await this.command(['show-text', text, ms]);
+    } catch { /* osd is diagnostic, never fatal */ }
+  }
+
   async setRate(rate: number): Promise<void> {
     this.commandedRate = rate;
     await this.set_('speed', rate);

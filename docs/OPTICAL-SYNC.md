@@ -1,10 +1,11 @@
 # Optical time sync — measuring the offset between two screens
 
-**Status: design only. Not built.**
+**Status: Mac-camera calibration is built.** `sauna optical` / **Sync devices →
+Mac camera** captures via AVFoundation, labels each screen by lighting it
+alone, then cross-correlates the 10 s and 1 s triangles. The 0.25 s stage and
+a long stability hold are not built yet.
 
-A plan for measuring the *true* offset between the projector and the AirPlay'd
-monitor, using the MacBook's webcam. Companion to [PLAN.md](PLAN.md); the
-motivation is the "Latency" section of the [README](../README.md).
+The motivation is the "Latency" section of the [README](../README.md).
 
 ---
 

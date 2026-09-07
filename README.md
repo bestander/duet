@@ -74,10 +74,9 @@ Opens a menu:
 
 - **Play movie** — arrow-key file browser (folders and video files only, starting
   where you left off), then plays with the saved offset applied.
-- **Sync devices** — finds the projector, checks the second screen, plays a
-  calibration pattern on both, and lets you nudge until they line up. The offset
-  is saved per receiver, so it survives restarts and is remembered separately
-  for each screen you use.
+- **Sync devices** — finds the projector, checks the second screen, then
+  measures the on-screen offset with the Mac camera (or a by-eye sweeping bar).
+  The offset is saved per receiver.
 
 The projector and second screen are located *while you browse*, since a subnet
 sweep plus Bonjour takes about as long as choosing a film. If either is missing
@@ -299,28 +298,28 @@ correspondingly late.
 
 ### What to try next, in order
 
-1. **Measure the true offset optically.** Film both screens at 240 fps with a
-   phone, playing a clip with a frame counter and a full-screen flash, and count
-   frames. This is ground truth and nothing else substitutes for it. It yields
-   both the constant offset and — more importantly — whether it is *stable*.
+1. **Measure the true offset optically.** **Sync devices → Mac camera** (or
+   `sauna optical`) does this: both screens in one camera frame, luminance
+   triangle, cross-correlation. A leftover of more than ~40 ms on the check pass
+   means the camera setup is wrong, not that the loop is. Repeat with the camera
+   locked down; the number that matters is whether it is *stable* across runs.
 2. **Correct the telemetry-staleness bias.** Add half the measured position
    quantum to the master's estimate. Principled, and directly checkable against
    the optical measurement.
 3. **Estimate the quantum at runtime** instead of assuming 205 ms, so the
    correction survives a different Kodi version or a different master player.
 4. **Test offset stability over a feature-length run.** If the AirPlay latency is
-   constant, one calibration lasts forever and the manual offset is sufficient.
+   constant, one calibration lasts forever and the stored offset is sufficient.
    If it wanders, no open-loop calibration can hold and something in the next two
    items becomes necessary.
 5. **Re-measure with the Mac on Ethernet.** Every result above was taken with the
    radio carrying the mirror alone or the file stream alone. In a real session
    both share it. Ethernet removes the file stream from the radio entirely and is
    a cable to the Mac, not to either screen.
-6. **Close the loop on photons.** Designed in
-   [docs/OPTICAL-SYNC.md](docs/OPTICAL-SYNC.md), not yet built. A webcam or photodiode watching both screens,
-   feeding measured offset back into the controller, replaces calibration with
-   feedback. This is the only route to genuinely perfect sync, and the only one
-   that survives a drifting AirPlay latency.
+6. **Close the loop on photons during a film.** Calibration is built;
+   continuous feedback is not. Pointing the same correlator at ordinary movie
+   luma (no test clip) is how you notice a wandering AirPlay buffer. Designed in
+   [docs/OPTICAL-SYNC.md](docs/OPTICAL-SYNC.md).
 7. **Or remove the asymmetry entirely.** The AirPlay unknown exists only because
    the ZenScreen has no player in it. A cheap Android stick driving it over HDMI
    would make both endpoints pull-based players with symmetric, measurable
@@ -330,17 +329,22 @@ correspondingly late.
 ## Calibration
 
 The two display paths have unequal, unmeasured latency (see above), so the loop
-alone cannot put the two pictures together. **Sync devices** in the menu handles
-this: it plays a white bar sweeping across both screens every 2 s, and you nudge
-with `←`/`→` until the bars line up. The result is stored per receiver.
+alone cannot put the two pictures together. **Sync devices** in the menu (or
+`sauna optical`) plays a luminance triangle through the ordinary pipeline and
+watches both screens with the Mac camera. Cross-correlation of the two brightness
+traces is the offset; it is stored per receiver.
 
-Expect to land within about one frame (~42 ms) by eye — at 23.976 fps the bar
-jumps ~25 px per frame, which is the floor. Getting below that is what
-[docs/OPTICAL-SYNC.md](docs/OPTICAL-SYNC.md) is for; filming both screens on a
-phone while calibrating gives you the raw material for it.
+Point the camera so both screens are **side by side, at the same height**, then
+leave it still. Continuity Camera (unlocked iPhone, same Apple ID) works as well
+as the built-in webcam — `sauna cameras` lists what ffmpeg can open. The first
+run may prompt for Camera permission in System Settings.
 
-The word "roughly constant" is doing real work here and has not been verified —
-whether the offset holds over a feature-length run is item 4 on the list above.
+By-eye sweeping-bar calibration remains as a fallback. A leftover optical error
+of more than about a frame after the check pass means the camera did not see two
+clean ramps — lighting and projector “eco” modes are the usual cause.
+
+Whether that offset **holds** over a feature-length run is still an open
+measurement; the traces from a calibration land in `logs/optical-*.csv`.
 
 ## Self-test (no projector needed)
 
