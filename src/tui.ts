@@ -10,6 +10,22 @@ export const clear = (): void => { process.stdout.write(`${ESC}[2J${ESC}[H`); };
 export const hideCursor = (): void => { process.stdout.write(`${ESC}[?25l`); };
 export const showCursor = (): void => { process.stdout.write(`${ESC}[?25h`); };
 
+/** Terminal width, with a sane floor for very narrow windows. */
+export const width = (): number => Math.max(48, process.stdout.columns ?? 80);
+
+/**
+ * Repaint without clearing first.
+ *
+ * A full clear-then-draw flickers badly at 10Hz. Homing the cursor and clearing
+ * each line as it is rewritten leaves no blank frame on screen.
+ */
+export function paint(lines: string[]): void {
+  const out = [`${ESC}[H`];
+  for (const l of lines) out.push(l, `${ESC}[K`, '\n');
+  out.push(`${ESC}[J`); // drop anything left below from a taller previous frame
+  process.stdout.write(out.join(''));
+}
+
 export const dim = (s: string): string => `${ESC}[2m${s}${ESC}[0m`;
 export const bold = (s: string): string => `${ESC}[1m${s}${ESC}[0m`;
 export const invert = (s: string): string => `${ESC}[7m${s}${ESC}[0m`;
@@ -175,4 +191,39 @@ export async function pause(title: string, body: string[], footer = 'press any k
   for (const line of body) console.log(line);
   console.log('\n' + dim(footer));
   await readKey();
+}
+
+/**
+ * A scrub bar with the current time riding the playhead and the total pinned
+ * right:
+ *
+ *   [━━━━━━━ 0:05:35 ──────────────────────────────── 1:29:58]
+ */
+export function progressBar(
+  posSec: number,
+  durationSec: number | undefined,
+  cols: number,
+  fmt: (s: number) => string,
+): string {
+  const inner = Math.max(20, cols - 2);
+  const total = durationSec && durationSec > 0 ? durationSec : undefined;
+  const totLabel = total ? fmt(total) : '--:--';
+  const curLabel = fmt(Math.max(0, posSec));
+
+  // The total's slot is reserved first; the current time may never overrun it.
+  const totStart = inner - totLabel.length - 1;
+  const curLen = curLabel.length + 2;
+  const frac = total ? Math.min(1, Math.max(0, posSec / total)) : 0;
+  const wanted = Math.round(frac * inner) - Math.floor(curLen / 2);
+  const curStart = Math.min(Math.max(0, wanted), Math.max(0, totStart - curLen - 1));
+
+  const gap = Math.max(0, totStart - curStart - curLen);
+  return (
+    '[' +
+    green('━'.repeat(curStart)) +
+    bold(` ${curLabel} `) +
+    dim('─'.repeat(gap)) +
+    dim(` ${totLabel}`) +
+    ']'
+  );
 }

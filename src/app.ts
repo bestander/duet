@@ -4,13 +4,14 @@ import * as cfgStore from './config.js';
 import type { Config } from './config.js';
 import {
   select, browseForVideo, pause, readKey, startInput, stopInput,
-  clear, bold, dim, green, yellow, type Item,
+  clear, bold, dim, green, yellow, paint, width, progressBar, type Item,
 } from './tui.js';
 import { listDisplays, describeDisplays, AIRPLAY_HELP } from './displays.js';
 import { browse, resolve as resolveSvc, probePort, scanSubnet, classify, SIGNATURE_PORTS, type Host } from './discover.js';
 import { ensureCalibrationClip, haveFfmpeg, SWEEP_SECONDS } from './calibrate.js';
 import { startPlayback, type Playback } from './playback.js';
-import { fmtTime } from './clock.js';
+import { fmtTime, now } from './clock.js';
+import { driftBar } from './session.js';
 
 const OFFSET_UNSET = 'not calibrated';
 
@@ -145,15 +146,138 @@ async function transport(pb: Playback, opts: { title: string; subtitle: string; 
   return { accepted, offsetMs };
 }
 
+/** Seek step grows the longer an arrow is held down. */
+function seekStep(repeats: number): number {
+  return Math.min(300, 30 * 2 ** Math.floor(repeats / 4));
+}
+
+interface Scrub { target: number; repeats: number; lastAt: number }
+
+/**
+ * The playback screen.
+ *
+ * Terminals have no key-up event, so "holding" an arrow is inferred from
+ * auto-repeat and "releasing" from the absence of a repeat. Seeks are therefore
+ * accumulated locally and committed once the key goes quiet -- one seek per
+ * gesture rather than one per repeat, which the projector could not keep up
+ * with anyway.
+ */
+async function playbackScreen(pb: Playback, title: string, subtitle: string): Promise<void> {
+  const { session } = pb;
+  void session.run();
+  await session.playBoth();
+
+  let paused = false;
+  let scrub: Scrub | null = null;
+  const COMMIT_AFTER = 0.28;
+
+  for (;;) {
+    const s = session.summary;
+    const cols = width();
+    const pos = scrub ? scrub.target : (s?.masterPos ?? 0);
+
+    const err = s ? s.errorMs : 0;
+    const state = scrub ? yellow('SEEK  ') : s?.parked ? yellow('STALL ') : paused ? 'PAUSED' : green('play  ');
+
+    const stats = [
+      `  ${state}  ` +
+        `${driftBar(err)} ${err >= 0 ? '+' : ''}${err.toFixed(0).padStart(4)}ms   ` +
+        `offset ${s ? (s.offsetMs >= 0 ? '+' : '') + s.offsetMs.toFixed(0) : '0'}ms   ` +
+        `rate ${s ? s.commandedRate.toFixed(4) : '1.0000'}`,
+      dim(`  master  ping ${s?.masterRttMs !== undefined ? s.masterRttMs.toFixed(0) : '--'}ms` +
+        `   buffer ${s?.cachePercent !== undefined ? s.cachePercent.toFixed(0) + '%' : 'n/a'}` +
+        `   ${s?.throughputMbps !== undefined ? s.throughputMbps.toFixed(1) + ' Mbps' : ''}` +
+        `   stalls ${s?.stalls ?? 0}`),
+      dim(`  slave   ping ${s?.slaveRttMs !== undefined ? s.slaveRttMs.toFixed(0) : '--'}ms` +
+        `   ${s ? (s.action.type !== 'none' ? s.action.type : s.action.reason) : ''}`),
+    ];
+
+    paint([
+      bold(`  ${title}`),
+      dim(`  ${subtitle}`),
+      dim('  space pause · ← → seek 30s (hold to accelerate) · r resync · q quit'),
+      '',
+      ...stats,
+      '',
+      '  ' + progressBar(pos, session.durationSec, cols - 4, fmtTime),
+      '',
+    ]);
+
+    const key = await readKey(80);
+    if (session.stopReason) break;
+
+    // No key-up event exists: a quiet gap is what "released" looks like.
+    if (scrub && now() - scrub.lastAt > COMMIT_AFTER) {
+      const target = scrub.target;
+      scrub = null;
+      await session.seekBoth(target);
+      paused = false;
+      await session.playBoth();
+      continue;
+    }
+    if (!key) continue;
+
+    if (key.name === 'left' || key.name === 'right') {
+      if (!scrub) {
+        scrub = { target: s?.masterPos ?? 0, repeats: 0, lastAt: now() };
+        await session.pauseBoth();
+      }
+      const step = seekStep(scrub.repeats);
+      const max = session.durationSec ? session.durationSec - 2 : Number.MAX_SAFE_INTEGER;
+      scrub.target = Math.min(max, Math.max(0, scrub.target + (key.name === 'right' ? step : -step)));
+      scrub.repeats++;
+      scrub.lastAt = now();
+    } else if (key.name === 'space') {
+      paused = !paused;
+      if (paused) await session.pauseBoth(); else await session.playBoth();
+    } else if (key.name === 'r') {
+      await session.resync();
+    } else if (key.sequence === ',') session.nudgeOffsetMs(-10);
+    else if (key.sequence === '.') session.nudgeOffsetMs(10);
+    else if (key.name === 'q' || key.name === 'escape') break;
+  }
+
+  await pb.cleanup();
+}
+
 // ---------------------------------------------------------------- flows
 
-async function chooseMovie(c: Config): Promise<void> {
+async function playMovie(c: Config): Promise<void> {
   const start = c.lastDir && existsSync(c.lastDir) ? c.lastDir : process.cwd();
   const file = await browseForVideo(start);
   if (!file) return;
   c.lastFile = file;
   c.lastDir = dirname(file);
   cfgStore.save(c);
+
+  const host = await ensureKodi(c);
+  if (!host) return;
+  const display = await slaveDisplay(c);
+  if (!display) return;
+
+  const offset = c.offsets[display.name];
+  clear();
+  console.log(bold('Starting') + '\n');
+
+  const pb = await startPlayback({
+    file,
+    kodiHost: host,
+    kodiPort: c.kodiPort,
+    kodiUser: c.kodiUser,
+    kodiPass: c.kodiPass,
+    screen: display.index,
+    offsetMs: offset ?? 0,
+    logPath: `logs/drift-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`,
+    onProgress: (m) => console.log(dim('  ' + m)),
+  });
+
+  await playbackScreen(
+    pb,
+    basename(file),
+    offset === undefined
+      ? `${display.name}  ·  ${yellow('not calibrated')} — run Sync devices`
+      : `${display.name}  ·  offset ${offset >= 0 ? '+' : ''}${offset}ms`,
+  );
 }
 
 async function syncDevices(c: Config): Promise<void> {
@@ -216,47 +340,6 @@ async function syncDevices(c: Config): Promise<void> {
   }
 }
 
-async function startMovie(c: Config): Promise<void> {
-  if (!c.lastFile || !existsSync(c.lastFile)) {
-    await pause('No movie chosen', ['Pick one with "Choose movie" first.']);
-    return;
-  }
-  const host = await ensureKodi(c);
-  if (!host) return;
-  const display = await slaveDisplay(c);
-  if (!display) return;
-
-  const offset = c.offsets[display.name];
-  clear();
-  console.log(bold('Starting') + '\n');
-
-  const pb = await startPlayback({
-    file: c.lastFile,
-    kodiHost: host,
-    kodiPort: c.kodiPort,
-    kodiUser: c.kodiUser,
-    kodiPass: c.kodiPass,
-    screen: display.index,
-    offsetMs: offset ?? 0,
-    logPath: `logs/drift-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`,
-    onProgress: (m) => console.log(dim('  ' + m)),
-  });
-
-  await transport(pb, {
-    title: basename(c.lastFile),
-    subtitle: offset === undefined
-      ? `${display.name}  ·  ${yellow('not calibrated')} — run Sync devices`
-      : `${display.name}  ·  offset ${offset >= 0 ? '+' : ''}${offset}ms`,
-    calibrating: false,
-  });
-
-  if (pb.session.stalls > 0) {
-    await pause('Finished', [
-      `  ${pb.session.stalls} projector stall${pb.session.stalls === 1 ? '' : 's'} mirrored onto the second screen.`,
-    ]);
-  }
-}
-
 // ---------------------------------------------------------------- menu
 
 export async function runApp(): Promise<void> {
@@ -276,20 +359,14 @@ export async function runApp(): Promise<void> {
 
       const items: Array<Item<string>> = [
         {
-          label: 'Choose movie',
-          value: 'choose',
-          hint: c.lastFile ? basename(c.lastFile) : 'none selected',
+          label: 'Play movie',
+          value: 'play',
+          hint: c.lastFile ? `last: ${basename(c.lastFile)}` : 'browse and start',
         },
         {
           label: 'Sync devices',
           value: 'sync',
           hint: offset !== undefined ? `${name}: ${offset >= 0 ? '+' : ''}${offset}ms` : (name ?? OFFSET_UNSET),
-        },
-        {
-          label: 'Start movie',
-          value: 'start',
-          hint: c.lastFile ? undefined : 'choose a movie first',
-          disabled: !c.lastFile,
         },
         { label: 'Quit', value: 'quit' },
       ];
@@ -298,9 +375,8 @@ export async function runApp(): Promise<void> {
       const choice = await select(title, items, { footer: '↑↓ move · enter select · q quit' });
 
       if (choice === null || choice === 'quit') return;
-      if (choice === 'choose') await chooseMovie(c);
+      if (choice === 'play') await playMovie(c);
       else if (choice === 'sync') await syncDevices(c);
-      else if (choice === 'start') await startMovie(c);
     }
   } finally {
     stopInput();

@@ -8,6 +8,8 @@ export interface PlayerState {
   ready: boolean;
   /** Read-ahead buffer level, 0-100, where the player reports one. */
   cachePercent?: number;
+  /** Total media length in seconds, where the player knows it. */
+  duration?: number;
 }
 
 export interface Player {

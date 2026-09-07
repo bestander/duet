@@ -177,9 +177,9 @@ export class KodiPlayer implements Player {
     if (this.cacheSupported !== false) props.push('cachepercentage');
 
     try {
-      const r = await this.rpc<{ time: KodiTime; speed: number; cachepercentage?: number }>(
-        'Player.GetProperties', { playerid: id, properties: props },
-      );
+      const r = await this.rpc<{
+        time: KodiTime; totaltime: KodiTime; speed: number; cachepercentage?: number;
+      }>('Player.GetProperties', { playerid: id, properties: props });
       if (this.cacheSupported === undefined) {
         this.cacheSupported = typeof r.cachepercentage === 'number';
       }
@@ -189,6 +189,7 @@ export class KodiPlayer implements Player {
         rate: r.speed,
         ready: true,
         cachePercent: typeof r.cachepercentage === 'number' ? r.cachepercentage : undefined,
+        duration: r.totaltime ? toSec(r.totaltime) : undefined,
       };
     } catch (e) {
       // Kodi rejects the whole request if any property is unknown, so an older

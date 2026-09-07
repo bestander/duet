@@ -72,13 +72,32 @@ npm run sauna
 
 Opens a menu:
 
-- **Choose movie** — arrow-key file browser, starting where you left off. Only
-  folders and video files are shown.
+- **Play movie** — arrow-key file browser (folders and video files only, starting
+  where you left off), then plays with the saved offset applied.
 - **Sync devices** — finds the projector, checks the second screen, plays a
   calibration pattern on both, and lets you nudge until they line up. The offset
-  is saved per receiver, so it survives restarts and it is remembered separately
+  is saved per receiver, so it survives restarts and is remembered separately
   for each screen you use.
-- **Start movie** — plays with the saved offset applied.
+
+While playing:
+
+```
+  film.mkv
+  MB16AWP  ·  offset +120ms
+  space pause · ← → seek 30s (hold to accelerate) · r resync · q quit
+
+  play    [.........o..........]   +3ms   offset +120ms   rate 1.0004
+  master  ping 8ms   buffer 100%   11.4 Mbps   stalls 0
+  slave   ping 1ms   rate
+
+  [━━━━━━━━━ 15:35 ────────────────────────────────────── 1:29:58]
+```
+
+`←`/`→` seek 30 s, accelerating up to 5 minutes a step while held. Terminals
+have no key-up event, so a release is inferred from the auto-repeat going quiet:
+the seek is accumulated locally and committed once — one seek per gesture rather
+than one per repeat, which the projector could not keep up with anyway.
+Playback resumes automatically after a seek.
 
 Settings live in `~/.config/sauna-vlc/config.json`.
 

@@ -182,10 +182,11 @@ export class MpvPlayer implements Player {
   }
 
   async getState(): Promise<PlayerState> {
-    const [posRaw, pausedRaw, speedRaw] = await Promise.all([
+    const [posRaw, pausedRaw, speedRaw, durRaw] = await Promise.all([
       this.get_('time-pos').catch(() => null),
       this.get_('pause').catch(() => true),
       this.get_('speed').catch(() => this.commandedRate),
+      this.get_('duration').catch(() => null),
     ]);
     const pos = typeof posRaw === 'number' ? posRaw : NaN;
     const rate = typeof speedRaw === 'number' ? speedRaw : this.commandedRate;
@@ -194,6 +195,7 @@ export class MpvPlayer implements Player {
       playing: pausedRaw === false,
       rate,
       ready: Number.isFinite(pos),
+      duration: typeof durRaw === 'number' ? durRaw : undefined,
     };
   }
 

@@ -10,6 +10,9 @@ interface PlayerSample {
   rate: number;
   pos: number;
   cachePercent?: number;
+  duration?: number;
+  /** Round-trip time of the poll that produced this sample, seconds. */
+  rtt: number;
 }
 
 export interface SessionOptions {
@@ -44,6 +47,10 @@ export interface TickSummary {
   throughputMbps?: number;
   /** True while the slave is held paused to match a stalled master. */
   parked: boolean;
+  masterRttMs?: number;
+  slaveRttMs?: number;
+  durationSec?: number;
+  stalls: number;
 }
 
 export class Session {
@@ -70,6 +77,7 @@ export class Session {
   private stallCount = 0;
   /** When to actually resume, once the master's stall has been paid back. */
   private unparkAt?: number;
+  private duration?: number;
 
   constructor(private o: SessionOptions) {
     this.offset = (o.offsetMs ?? 0) / 1000;
@@ -99,7 +107,10 @@ export class Session {
       const t1 = now();
       // Assume symmetric RTT: the position was true about halfway through.
       if (st.ready && Number.isFinite(st.pos)) est.add({ wall: (t0 + t1) / 2, pos: st.pos });
-      return { playing: st.playing, ready: st.ready, rate: st.rate, pos: st.pos, cachePercent: st.cachePercent };
+      return {
+        playing: st.playing, ready: st.ready, rate: st.rate, pos: st.pos,
+        cachePercent: st.cachePercent, duration: st.duration, rtt: t1 - t0,
+      };
     } catch {
       return null;
     }
@@ -107,6 +118,30 @@ export class Session {
 
   get stopReason(): string | undefined { return this.endReason; }
   get stalls(): number { return this.stallCount; }
+  /** Media length, once the master has reported it. */
+  get durationSec(): number | undefined { return this.duration; }
+
+  /**
+   * Move both players to the same point. Distinct from the controller's
+   * corrective seeks, which only ever touch the slave -- this is the user
+   * scrubbing, so the master leads and the slave is placed at the calibrated
+   * offset from it.
+   */
+  async seekBoth(target: number): Promise<void> {
+    const t = Math.max(0, this.duration ? Math.min(target, this.duration - 1) : target);
+    this.holdUntil = now() + 2.5;
+    await Promise.allSettled([
+      this.o.master.seek(t),
+      this.o.slave.seek(t + this.offset),
+    ]);
+    this.masterEst.reset();
+    this.slaveEst.reset();
+    this.controller.reset();
+    this.lastMasterPos = undefined;
+    this.lastMasterMoveAt = 0;
+    // Seeking makes the master's position jump; it must not read as a stall.
+    this.holdUntil = now() + 2.5;
+  }
 
   /**
    * Is the master's picture stopped, or about to be?
@@ -244,6 +279,7 @@ export class Session {
           this.lastMasterMoveAt = tick;
         }
       }
+      if (m?.duration && m.duration > 0) this.duration = m.duration;
       const stall = this.assessMaster(m, tick);
       await this.mirrorStall(stall.stalled, m, s, tick);
 
@@ -299,6 +335,10 @@ export class Session {
         cachePercent: m?.cachePercent,
         throughputMbps: this.o.throughputBps ? this.o.throughputBps() / 1e6 : undefined,
         parked: this.slaveParked,
+        masterRttMs: m ? m.rtt * 1000 : undefined,
+        slaveRttMs: s ? s.rtt * 1000 : undefined,
+        durationSec: this.duration,
+        stalls: this.stallCount,
       };
       this.lastSummary = summary;
       this.o.onTick?.(summary);
@@ -358,7 +398,7 @@ export class Session {
 }
 
 /** Little ASCII drift meter: |...<o>...| centred on zero, +/-200ms full scale. */
-function driftBar(errMs: number, width = 21, fullScale = 200): string {
+export function driftBar(errMs: number, width = 21, fullScale = 200): string {
   const mid = Math.floor(width / 2);
   const clamped = Math.max(-fullScale, Math.min(fullScale, errMs));
   const pos = Math.round(mid + (clamped / fullScale) * mid);
