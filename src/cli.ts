@@ -25,6 +25,8 @@ import { confirmCameraFraming } from './optical/framing.js';
 import { captureTimerValidation, measureOptical } from './optical/run.js';
 import { formatLabelPreview } from './optical/preview.js';
 import {
+  PHONE_VALIDATION_INSTRUCTIONS,
+  VALIDATION_LABELS,
   shouldSaveValidation,
   type TimerValidationChoice,
 } from './optical/validation.js';
@@ -479,19 +481,32 @@ async function optical(args: Args): Promise<void> {
     });
     process.stdout.write('\n');
 
+    console.log('\nPhone recording check:');
+    for (const line of PHONE_VALIDATION_INSTRUCTIONS) console.log(`  ${line}`);
+    const readline = await import('node:readline/promises');
+    const ready = readline.createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      await ready.question('  Start recording, then press Enter: ');
+    } finally {
+      ready.close();
+    }
+
     let validationChoice: TimerValidationChoice = 'reject';
     for (;;) {
       try {
-        console.log('Capturing three timer snapshots ...');
+        console.log('Capturing the running-to-FREEZE transition ...');
         const imagePath = await captureTimerValidation(pb, cam.index);
         spawn('open', ['-g', imagePath], { stdio: 'ignore' }).on('error', () => {});
         console.log(`  preview ${imagePath}`);
-        console.log('  Compare the timestamp and FRAME number visible on both screens.');
-        const readline = await import('node:readline/promises');
+        console.log('  Verify the transition in your phone recording.');
+        console.log('  Final frozen equality alone is not enough.');
         const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
         try {
+          console.log(`  [m] ${VALIDATION_LABELS.match}`);
+          console.log(`  [r] ${VALIDATION_LABELS.reject}`);
+          console.log(`  [s] ${VALIDATION_LABELS.override}`);
           const answer = (await rl.question(
-            '  [m]atch within one frame · [r]eject · [s]ave anyway: ',
+            '  Choose m, r, or s: ',
           )).trim().toLowerCase();
           validationChoice =
             answer === 'm' ? 'match' : answer === 's' ? 'override' : 'reject';

@@ -19,6 +19,8 @@ import {
 } from './optical/run.js';
 import { formatLabelPreview } from './optical/preview.js';
 import {
+  PHONE_VALIDATION_INSTRUCTIONS,
+  VALIDATION_LABELS,
   shouldSaveValidation,
   type TimerValidationChoice,
 } from './optical/validation.js';
@@ -888,9 +890,17 @@ async function syncByCamera(
     });
     prog.done('check', `residual ${r.residualMs >= 0 ? '+' : ''}${r.residualMs}ms`);
 
+    prog.stop();
+    await pause('Phone recording check', [
+      ...PHONE_VALIDATION_INSTRUCTIONS.map((line) => `  ${line}`),
+      '',
+      dim('  Start recording now, then press any key to begin validation.'),
+    ]);
+    prog.start();
+
     let validationChoice: TimerValidationChoice = 'reject';
     for (;;) {
-      prog.go('timer', 'capturing three timer snapshots');
+      prog.go('timer', 'capturing running-to-FREEZE transition');
       try {
         const imagePath = await captureTimerValidation(pb, cam.index);
         prog.done('timer', 'preview ready');
@@ -900,21 +910,24 @@ async function syncByCamera(
           'Timer validation',
           [
             {
-              label: 'Timers match within one frame — save',
+              label: VALIDATION_LABELS.match,
               value: 'match' as const,
               hint: `offset ${r.offsetMs >= 0 ? '+' : ''}${r.offsetMs}ms · residual ${r.residualMs >= 0 ? '+' : ''}${r.residualMs}ms`,
             },
             {
-              label: 'Calibration looks wrong — do not save',
+              label: VALIDATION_LABELS.reject,
               value: 'reject' as const,
             },
             {
-              label: 'Save anyway',
+              label: VALIDATION_LABELS.override,
               value: 'override' as const,
-              hint: 'ignore the visual check',
+              hint: 'bypass the phone recording check',
             },
           ],
-          { footer: `Preview: ${imagePath} · compare timestamp and FRAME on both screens` },
+          {
+            footer: `Preview: ${imagePath} · verify the transition in your phone recording; ` +
+              'final frozen equality alone is not enough',
+          },
         ) ?? 'reject';
         break;
       } catch (error) {
@@ -942,7 +955,7 @@ async function syncByCamera(
       await pb.cleanup();
       pb = undefined;
       await pause('Calibration not saved', [
-        '  The timer comparison was rejected.',
+        '  The phone freeze-transition check was rejected.',
         '',
         dim('  Your previously saved offset was not changed.'),
       ]);
