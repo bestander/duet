@@ -79,7 +79,7 @@ export function largestBrightBlob(gray: Uint8Array, w: number, h: number): Blob 
 
   const stack: number[] = [];
   for (let i = 0; i < gray.length; i++) {
-    if (visited[i] || gray[i]! < t) continue;
+    if (visited[i] || gray[i]! <= t) continue;
     stack.length = 0;
     stack.push(i);
     visited[i] = 1;
@@ -103,7 +103,7 @@ export function largestBrightBlob(gray: Uint8Array, w: number, h: number): Blob 
       const tryN = (nx: number, ny: number): void => {
         if (nx < 0 || ny < 0 || nx >= w || ny >= h) return;
         const q = ny * w + nx;
-        if (visited[q] || gray[q]! < t) return;
+        if (visited[q] || gray[q]! <= t) return;
         visited[q] = 1;
         stack.push(q);
       };
