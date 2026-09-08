@@ -30,4 +30,17 @@ describe('optical validation timer bitmap', () => {
       renderTimerFrame('screen', 2.125, 1751),
     );
   });
+
+  it('renders a distinct FREEZE state without changing role identity', () => {
+    const running = renderTimerFrame('projector', 77, 1846, 'running');
+    const frozen = renderTimerFrame('projector', 77, 1846, 'freeze');
+    const screenFrozen = renderTimerFrame('screen', 77, 1846, 'freeze');
+
+    assert.notDeepEqual(frozen, running);
+    assert.notDeepEqual(screenFrozen, frozen);
+    assert.deepEqual(
+      renderTimerFrame('projector', 77, 1846, 'freeze'),
+      frozen,
+    );
+  });
 });

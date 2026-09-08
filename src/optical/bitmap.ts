@@ -35,6 +35,7 @@ const GLYPH: Record<string, number[]> = {
   T: [0x1f, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
   W: [0x11, 0x11, 0x11, 0x11, 0x15, 0x1b, 0x11],
   Y: [0x11, 0x11, 0x0a, 0x04, 0x04, 0x04, 0x04],
+  Z: [0x1f, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1f],
 };
 
 const GW = 5;
@@ -79,6 +80,7 @@ function textWidth(text: string, scale: number): number {
 
 export const TIMER_WIDTH = 320;
 export const TIMER_HEIGHT = 180;
+export type TimerState = 'running' | 'freeze';
 
 export function formatTimerTimestamp(seconds: number): string {
   const totalMs = Math.max(0, Math.round(seconds * 1000));
@@ -94,6 +96,7 @@ export function renderTimerFrame(
   role: 'projector' | 'screen',
   seconds: number,
   frameNumber: number,
+  state: TimerState = 'running',
 ): Uint8Array {
   const w = TIMER_WIDTH;
   const h = TIMER_HEIGHT;
@@ -110,6 +113,18 @@ export function renderTimerFrame(
   const timestamp = formatTimerTimestamp(seconds);
   const frameText = `FRAME ${frameNumber}`;
   blit(rgb, w, roleText, Math.floor((w - textWidth(roleText, 2)) / 2), 18, 2, [255, 255, 255]);
+  if (state === 'freeze') {
+    const freezeText = 'FREEZE';
+    blit(
+      rgb,
+      w,
+      freezeText,
+      Math.floor((w - textWidth(freezeText, 3)) / 2),
+      43,
+      3,
+      [255, 220, 40],
+    );
+  }
   blit(rgb, w, timestamp, Math.floor((w - textWidth(timestamp, 4)) / 2), 68, 4, [255, 255, 255]);
   blit(rgb, w, frameText, Math.floor((w - textWidth(frameText, 3)) / 2), 130, 3, [255, 255, 255]);
   return rgb;
