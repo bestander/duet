@@ -1,8 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  cameraLogReady,
   composeGrayContactSheet,
+  contactSheetSampleIndices,
   contactSheetPath,
+  progressHasFrame,
   validateCaptureResult,
 } from '../src/optical/camera.js';
 
@@ -42,5 +45,20 @@ describe('camera capture validation', () => {
 
   it('uses a stable PNG contact sheet path', () => {
     assert.match(contactSheetPath(), /timer-validation-contact-sheet\.png$/);
+  });
+
+  it('recognizes the first frame on ffmpeg progress output', () => {
+    assert.equal(progressHasFrame('frame=0\nprogress=continue\n'), false);
+    assert.equal(progressHasFrame('frame=1\nfps=0.0\n'), true);
+    assert.equal(progressHasFrame('frame=27\nprogress=continue\n'), true);
+  });
+
+  it('recognizes when ffmpeg has opened and mapped the camera stream', () => {
+    assert.equal(cameraLogReady('Input #0, avfoundation, from 0:none:'), false);
+    assert.equal(cameraLogReady('Stream mapping:\n  Stream #0:0 -> #0:0'), true);
+  });
+
+  it('samples running, transition, and hold portions of validation', () => {
+    assert.deepEqual(contactSheetSampleIndices(300), [150, 194, 254]);
   });
 });

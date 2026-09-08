@@ -102,16 +102,24 @@ export async function captureCameraContactSheet(
 ): Promise<string> {
   const frames = await captureGray(
     cameraIndex,
-    3,
+    10,
     undefined,
     undefined,
     onStarted,
   );
-  const last = frames.length - 1;
-  const selected = [0.25, 0.5, 0.75].map(
-    (fraction) => frames[Math.round(last * fraction)]!,
+  const selected = contactSheetSampleIndices(frames.length).map(
+    (index) => frames[index]!,
   );
   return writeGrayContactSheet(selected);
+}
+
+export function contactSheetSampleIndices(
+  frameCount: number,
+): [number, number, number] {
+  const last = Math.max(0, frameCount - 1);
+  return [0.5, 0.65, 0.85].map(
+    (fraction) => Math.round(last * fraction),
+  ) as [number, number, number];
 }
 
 export async function captureCameraSnapshot(cameraIndex: number, dest?: string): Promise<string> {
@@ -163,6 +171,17 @@ export function validateCaptureResult(
         CAMERA_HELP,
     );
   }
+}
+
+export function progressHasFrame(progress: string): boolean {
+  for (const match of progress.matchAll(/^frame=(\d+)$/gm)) {
+    if (Number(match[1]) > 0) return true;
+  }
+  return false;
+}
+
+export function cameraLogReady(stderr: string): boolean {
+  return /(?:^|\n)Stream mapping:\s*(?:\n|$)/.test(stderr);
 }
 
 export async function listCameras(): Promise<Camera[]> {
@@ -225,7 +244,8 @@ export async function captureGray(
 ): Promise<Uint8Array[]> {
   const frameSize = FRAME_W * FRAME_H;
   const args = [
-    '-hide_banner', '-loglevel', 'error',
+    '-hide_banner', '-loglevel', 'info',
+    '-progress', 'pipe:3', '-nostats',
     '-f', 'avfoundation',
     '-framerate', String(CAPTURE_FPS),
     '-i', `${cameraIndex}:none`,
@@ -234,26 +254,38 @@ export async function captureGray(
     '-frames:v', String(Math.max(1, Math.ceil(seconds * CAPTURE_FPS))),
     '-vf', `scale=${FRAME_W}:${FRAME_H}:force_original_aspect_ratio=decrease,` +
       `pad=${FRAME_W}:${FRAME_H}:(ow-iw)/2:(oh-ih)/2,format=gray`,
+    '-fps_mode', 'passthrough',
+    '-flush_packets', '1',
     '-f', 'rawvideo', 'pipe:1',
   ];
 
-  const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe', 'pipe'] });
   const unregister = onShutdown(() => { proc.kill('SIGKILL'); });
   let stderr = '';
-  proc.stderr?.on('data', (d: Buffer) => { stderr += d.toString(); });
-
   const chunks: Buffer[] = [];
   let leftover = Buffer.alloc(0);
   let started = false;
-  proc.stdout.on('data', (d: Buffer) => {
+  proc.stderr?.on('data', (d: Buffer) => {
+    stderr += d.toString();
+    if (!started && cameraLogReady(stderr)) {
+      started = true;
+      onStarted?.();
+    }
+  });
+  let progressText = '';
+  proc.stdio[3]?.on('data', (d: Buffer) => {
+    if (started) return;
+    progressText += d.toString();
+    if (progressHasFrame(progressText)) {
+      started = true;
+      onStarted?.();
+    }
+  });
+  proc.stdout?.on('data', (d: Buffer) => {
     chunks.push(d);
-    if (!onFrame && !onStarted) return;
+    if (!onFrame) return;
     leftover = Buffer.concat([leftover, d]);
     while (leftover.length >= frameSize) {
-      if (!started) {
-        started = true;
-        onStarted?.();
-      }
       onFrame?.(Uint8Array.from(leftover.subarray(0, frameSize)));
       leftover = leftover.subarray(frameSize);
     }
