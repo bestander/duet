@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
-import type { Playback } from '../playback.js';
+import type { BothPlayback } from '../playback.js';
 import { sleep } from '../clock.js';
 import { CLIP } from './clip.js';
 import { captureGray, CAPTURE_FPS } from './camera.js';
@@ -23,7 +23,7 @@ function dropWarmup(frames: Uint8Array[], sec: number): Uint8Array[] {
 }
 
 async function showStill(
-  pb: Playback,
+  pb: BothPlayback,
   masterT: number,
   slaveT: number,
 ): Promise<void> {
@@ -33,7 +33,7 @@ async function showStill(
 }
 
 /** Strobe one player while the other stays black, then freeze on its colour card. */
-async function blinkThenHold(pb: Playback, who: 'master' | 'slave'): Promise<void> {
+async function blinkThenHold(pb: BothPlayback, who: 'master' | 'slave'): Promise<void> {
   const on = who === 'master' ? pb.kodi : pb.mpv;
   const off = who === 'master' ? pb.mpv : pb.kodi;
   const flash = who === 'master' ? CLIP.projFlash : CLIP.slaveFlash;
@@ -54,7 +54,7 @@ async function blinkThenHold(pb: Playback, who: 'master' | 'slave'): Promise<voi
   await sleep(0.5);
 }
 
-async function holdLabelCards(pb: Playback): Promise<void> {
+async function holdLabelCards(pb: BothPlayback): Promise<void> {
   await showStill(
     pb,
     (CLIP.projCard.start + CLIP.projCard.end) / 2,
@@ -67,7 +67,7 @@ async function holdLabelCards(pb: Playback): Promise<void> {
 }
 
 async function waitReady(
-  pb: Playback,
+  pb: BothPlayback,
   timeoutSec: number,
   onTick?: (detail: string) => void,
 ): Promise<void> {
@@ -132,7 +132,7 @@ export type OpticalPhase =
   | 'check';
 
 export async function measureOptical(
-  pb: Playback,
+  pb: BothPlayback,
   cameraIndex: number,
   report: (ev: { phase: OpticalPhase; detail: string }) => void,
   opts: {

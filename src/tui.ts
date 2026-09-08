@@ -1,4 +1,5 @@
 import { emitKeypressEvents } from 'node:readline';
+import { createInterface } from 'node:readline';
 import { readdirSync, statSync } from 'node:fs';
 import { join, resolve, basename, dirname } from 'node:path';
 import { shutdown, onShutdown } from './shutdown.js';
@@ -228,6 +229,23 @@ export function progressBar(
   );
 }
 
+/** Encode / download style bar: `[━━━━━━ 42% ────────────────]` */
+export function percentBar(pct: number, cols: number): string {
+  const inner = Math.max(20, cols - 2);
+  const pctLabel = `${Math.min(100, Math.max(0, pct)).toFixed(0)}%`;
+  const pctStart = inner - pctLabel.length - 1;
+  const filled = Math.round((pct / 100) * inner);
+  const barFill = Math.min(Math.max(0, filled), pctStart);
+  const gap = Math.max(0, pctStart - barFill);
+  return (
+    '[' +
+    green('━'.repeat(barFill)) +
+    dim('─'.repeat(gap)) +
+    dim(` ${pctLabel}`) +
+    ']'
+  );
+}
+
 const SPIN = ['|', '/', '-', '\\'] as const;
 
 /**
@@ -344,5 +362,29 @@ export class StepProgress {
     }
     rows.push('', dim(`  ${this.footnote}`));
     paint(rows);
+  }
+}
+
+/**
+ * Line input outside raw mode — for search queries.
+ * Returns null if the user submits an empty line and no default is set.
+ */
+export async function promptLine(
+  label: string,
+  opts: { secret?: boolean; defaultValue?: string } = {},
+): Promise<string | null> {
+  const wasRaw = rawActive;
+  if (wasRaw) stopInput();
+  try {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    const answer = await new Promise<string>((resolve) => {
+      rl.question(label, resolve);
+    });
+    rl.close();
+    const trimmed = answer.trim();
+    if (!trimmed) return opts.defaultValue ?? null;
+    return trimmed;
+  } finally {
+    if (wasRaw) startInput();
   }
 }

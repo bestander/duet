@@ -23,6 +23,8 @@ export interface MpvOptions {
   title?: string;
   /** Override the frame-timing mode. See the note on --video-sync below. */
   videoSync?: string;
+  /** Scale output to this height (width follows aspect ratio). */
+  scaleHeight?: number;
 }
 
 /**
@@ -74,6 +76,9 @@ export class MpvPlayer implements Player {
     ];
     if (o.audio === false || o.audio === undefined) args.push('--no-audio');
     if (o.title) args.push(`--title=${o.title}`);
+    if (o.scaleHeight && o.scaleHeight > 0) {
+      args.push(`--vf=scale=-2:${o.scaleHeight}:force_original_aspect_ratio=decrease`);
+    }
     if (o.extraArgs) args.push(...o.extraArgs);
     if (o.fullscreen !== false) {
       args.push('--fullscreen=yes');
@@ -170,6 +175,14 @@ export class MpvPlayer implements Player {
 
   async play(): Promise<void> { await this.set_('pause', false); }
   async pause(): Promise<void> { await this.set_('pause', true); }
+
+  /** Re-assert fullscreen on the configured display (macOS sometimes opens windowed). */
+  async setFullscreen(on = true): Promise<void> {
+    if (this.opts.screen !== undefined) {
+      await this.set_('fs-screen', this.opts.screen).catch(() => {});
+    }
+    await this.set_('fullscreen', on);
+  }
 
   async seek(sec: number): Promise<void> {
     // absolute+exact: decode to the precise frame rather than the nearest keyframe.

@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { emitKeypressEvents } from 'node:readline';
 import { serveFile } from './media-server.js';
 import { MpvPlayer } from './players/mpv.js';
@@ -13,15 +14,21 @@ import { lanIp } from './net.js';
 import { listDisplays, describeDisplays, AIRPLAY_HELP } from './displays.js';
 import { captureAirPlayStats, formatAirPlayStats } from './airplay.js';
 import { startPlayback } from './playback.js';
+import { mirrorScaleHeight } from './mirror.js';
 import { runApp } from './app.js';
 import { installSignalHandlers, shutdown, isShuttingDown } from './shutdown.js';
 import * as cfgStore from './config.js';
 import { haveFfmpeg } from './calibrate.js';
 import { ensureOpticalClip } from './optical/clip.js';
 import { listCameras, resolveCamera } from './optical/camera.js';
+import { confirmCameraFraming } from './optical/framing.js';
 import { measureOptical } from './optical/run.js';
 import { formatLabelPreview } from './optical/preview.js';
 import { selftestCorrelate } from './optical/correlate.js';
+import {
+  plexSignIn, plexSignOut, plexServers, plexSearch, plexDownload,
+} from './plex/cmd.js';
+import { runNetworkTest, formatNettestReport } from './nettest/run.js';
 
 interface Args { _: string[]; [k: string]: string | boolean | string[] }
 
@@ -92,7 +99,7 @@ sauna -- synchronized dual-screen playback
 
   sauna optical [--camera <index|name>] [--kodi <host>] [--screen <n>]
       Calibrate the on-screen offset with the Mac camera. Writes the same
-      per-receiver constant as Sync devices. --selftest checks the correlator
+      per-receiver constant as Sync playback devices. --selftest checks the correlator
       with a synthetic delay (no camera).
 
   sauna probe --kodi <host>
@@ -108,6 +115,27 @@ sauna -- synchronized dual-screen playback
       other pulls it over HTTP from our own media server. Exercises everything
       except the projector -- mpv IPC, exact seeking, rate control, range
       requests, the estimator and the controller.
+
+  sauna plex sign-in
+      Open plex.tv in your browser to sign in (Google, Apple, and 2FA all work).
+      Stores an auth token in ~/.config/sauna-vlc/config.json.
+
+  sauna plex sign-out
+      Remove the stored Plex token.
+
+  sauna plex servers
+      List Plex servers available to this account.
+
+  sauna plex search [--server <name>] [--refresh] [query]
+      Search movies using the local library cache (refresh pulls from Plex).
+
+  sauna plex download <ratingKey> [--server <name>] [--part-key <key>]
+      Download a movie to the Plex download folder and print the local path.
+
+  sauna nettest [--kodi <host>] [--screen <n>] [--height <p>] [--seconds <n>] [--skip-airplay]
+      Check Mac wifi band, Kodi RPC latency, HTTP pull throughput, AirPlay
+      health, and (when mirroring) both streams at once. Uses a synthetic
+      540p clip by default (--height 540).
 
 Keys while playing:
   space  pause/resume both      r  hard resync slave to master
@@ -133,6 +161,8 @@ async function main(): Promise<void> {
   if (cmd === 'sim') return sim(args);
   if (cmd === 'selftest') return selftest(args);
   if (cmd === 'play') return play(args);
+  if (cmd === 'plex') return plexCmd(args);
+  if (cmd === 'nettest') return nettest(args);
 
   console.error(`Unknown command: ${cmd}\n${USAGE}`);
   process.exitCode = 1;
@@ -167,6 +197,68 @@ function kodiFromArgs(args: Args): KodiPlayer {
     username,
     password,
   });
+}
+
+async function nettest(args: Args): Promise<void> {
+  const c = cfgStore.load();
+  const explicitKodi = typeof args.kodi === 'string' ? args.kodi : undefined;
+  const [h, p] = (explicitKodi ?? '').split(':');
+  const seconds = num(args.seconds ?? args._[1], 15);
+  console.log('Running network test ...\n');
+  const report = await runNetworkTest(c, {
+    kodiHost: h || undefined,
+    kodiPort: p ? Number(p) : c.kodiPort,
+    kodiUser: typeof args['kodi-user'] === 'string' ? args['kodi-user'] : c.kodiUser,
+    kodiPass: typeof args['kodi-pass'] === 'string' ? args['kodi-pass'] : c.kodiPass,
+    screen: num(args.screen, c.screen ?? 1),
+    height: num(args.height, c.nettest?.height ?? 540),
+    seconds,
+    skipAirplay: args['skip-airplay'] === true,
+    skipContention: args['skip-contention'] === true,
+    onProgress: (line) => console.log(`  ${line}`),
+  });
+  for (const line of formatNettestReport(report)) console.log(line);
+  if (!report.allOk) process.exitCode = 1;
+}
+
+async function plexCmd(args: Args): Promise<void> {
+  const sub = args._[1];
+  if (!sub || sub === 'help') {
+    console.log(`
+Plex commands:
+  sauna plex sign-in
+  sauna plex sign-out
+  sauna plex servers
+  sauna plex search [--server <name>] [--refresh] [query]
+  sauna plex download <ratingKey> [--server <name>] [--part-key <key>]
+`);
+    return;
+  }
+  if (sub === 'sign-in') {
+    await plexSignIn();
+    return;
+  }
+  if (sub === 'sign-out') { plexSignOut(); return; }
+  if (sub === 'servers') { await plexServers(); return; }
+  if (sub === 'search') {
+    await plexSearch({
+      server: typeof args.server === 'string' ? args.server : undefined,
+      query: args._[2],
+      refresh: args.refresh === true,
+    });
+    return;
+  }
+  if (sub === 'download') {
+    const ratingKey = args._[2];
+    if (!ratingKey) throw new Error('usage: sauna plex download <ratingKey>');
+    await plexDownload({
+      ratingKey,
+      server: typeof args.server === 'string' ? args.server : undefined,
+      partKey: typeof args['part-key'] === 'string' ? args['part-key'] : undefined,
+    });
+    return;
+  }
+  throw new Error(`unknown plex command: ${sub}`);
 }
 
 async function probe(args: Args): Promise<void> {
@@ -323,21 +415,45 @@ async function optical(args: Args): Promise<void> {
   const cam = resolveCamera(camSpec, cams);
   console.log(`Camera: ${cam.name}  [${cam.index}]`);
   console.log(`Slave display: ${displayName}`);
-  console.log('Point the camera at both screens, side by side, same height.\n');
+  console.log('First you will get a camera snapshot to frame both screens, then calibration runs.\n');
 
   const clip = await ensureOpticalClip((m) => console.log(m));
   const pb = await startPlayback({
     file: clip,
+    mode: 'both',
     kodiHost: h!,
     kodiPort: p ? Number(p) : num(args['kodi-port'], c.kodiPort ?? 8080),
     kodiUser: username,
     kodiPass: password,
     screen,
     offsetMs: 0,
+    mirrorHeight: mirrorScaleHeight(c),
     onProgress: (m) => console.log(m),
   });
 
   try {
+    const framed = await confirmCameraFraming(pb, cam.index, displayName, async (imagePath) => {
+      spawn('open', ['-g', imagePath], { stdio: 'ignore' }).on('error', () => {});
+      console.log(`\n  preview ${imagePath}`);
+      const readline = await import('node:readline/promises');
+      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        for (;;) {
+          const ans = await rl.question('  [c]ontinue · [r]efresh snapshot · [q]uit: ');
+          const key = ans.trim().toLowerCase()[0];
+          if (key === 'c') return 'ok';
+          if (key === 'q') return 'cancel';
+          if (key === 'r') return 'refresh';
+        }
+      } finally {
+        rl.close();
+      }
+    });
+    if (!framed) {
+      console.log('cancelled');
+      return;
+    }
+
     let lastPhase = '';
     const r = await measureOptical(pb, cam.index, ({ phase, detail }) => {
       if (phase !== lastPhase) {
@@ -562,6 +678,7 @@ async function play(args: Args): Promise<void> {
 
   // Check the display before touching the projector: landing silently on the
   // built-in panel looks exactly like the flag being ignored.
+  let displayName: string | undefined;
   if (!windowed) {
     const ds = await listDisplays();
     if (screen >= ds.length) {
@@ -572,7 +689,15 @@ async function play(args: Args): Promise<void> {
       process.exitCode = 1;
       return;
     }
-    console.log(`Slave display: ${ds[screen]?.name ?? `screen ${screen}`}`);
+    displayName = ds[screen]?.name;
+    console.log(`Slave display: ${displayName ?? `screen ${screen}`}`);
+  }
+
+  const cfg = cfgStore.load();
+  const storedOffset = displayName ? cfg.offsets[displayName] : undefined;
+  const offsetMs = args.offset !== undefined ? num(args.offset, 0) : (storedOffset ?? 0);
+  if (storedOffset !== undefined && args.offset === undefined) {
+    console.log(`Using stored offset for ${displayName}: ${storedOffset >= 0 ? '+' : ''}${storedOffset} ms`);
   }
 
   const logPath = args['no-log'] === true
@@ -581,13 +706,15 @@ async function play(args: Args): Promise<void> {
 
   const pb = await startPlayback({
     file: path,
+    mode: 'both',
     kodiHost: kodiArgs.host,
     kodiPort: kodiArgs.port,
     kodiUser: kodiArgs.username,
     kodiPass: kodiArgs.password,
     screen,
     windowed,
-    offsetMs: num(args.offset, 0),
+    offsetMs,
+    mirrorHeight: windowed ? undefined : mirrorScaleHeight(cfg),
     startAt: num(args.start, 0),
     port: num(args.port, 8099),
     // Kodi's position only refreshes in ~205ms steps, so the estimator is
@@ -623,6 +750,16 @@ async function play(args: Args): Promise<void> {
   if (session.stalls > 0) {
     console.log(`${session.stalls} master stall${session.stalls === 1 ? '' : 's'} mirrored onto the slave.`);
   }
+
+  if (displayName && args.offset === undefined) {
+    const finalOffset = Math.round(session.offsetMs);
+    if (finalOffset !== (storedOffset ?? 0)) {
+      cfg.offsets[displayName] = finalOffset;
+      cfgStore.save(cfg);
+      console.log(`Saved offset for ${displayName}: ${finalOffset >= 0 ? '+' : ''}${finalOffset} ms`);
+    }
+  }
+
   await cleanup();
   if (airplay) {
     console.log('\nAirPlay pipeline during this session:');

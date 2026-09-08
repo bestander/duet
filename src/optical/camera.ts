@@ -1,5 +1,8 @@
 import { spawn, execFile } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
+import { configDir } from '../config.js';
 import { onShutdown } from '../shutdown.js';
 import { FRAME_H, FRAME_W } from './image.js';
 
@@ -11,6 +14,36 @@ export interface Camera {
 }
 
 export const CAPTURE_FPS = 30;
+
+export function cameraPreviewPath(): string {
+  return join(configDir(), 'camera-preview.jpg');
+}
+
+export async function captureCameraSnapshot(cameraIndex: number, dest?: string): Promise<string> {
+  const path = dest ?? cameraPreviewPath();
+  mkdirSync(dirname(path), { recursive: true });
+  try {
+    await exec('ffmpeg', [
+      '-hide_banner', '-loglevel', 'error',
+      '-f', 'avfoundation',
+      '-framerate', '30',
+      '-i', `${cameraIndex}:none`,
+      '-frames:v', '1',
+      '-vf', `scale=${FRAME_W}:${FRAME_H}:force_original_aspect_ratio=decrease,` +
+        `pad=${FRAME_W}:${FRAME_H}:(ow-iw)/2:(oh-ih)/2`,
+      '-q:v', '2',
+      '-y', path,
+    ], { timeout: 15000 });
+  } catch (e) {
+    const err = e as { stderr?: string; message?: string };
+    const stderr = (err.stderr ?? '').trim();
+    if (/not permitted|permission|Cannot open|Input\/output error/i.test(stderr)) {
+      throw new Error(CAMERA_HELP);
+    }
+    throw new Error(stderr || err.message || String(e));
+  }
+  return path;
+}
 
 const CAMERA_HELP =
   'macOS blocked the camera. System Settings → Privacy & Security → Camera, ' +

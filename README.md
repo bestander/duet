@@ -74,9 +74,13 @@ Opens a menu:
 
 - **Play movie** — arrow-key file browser (folders and video files only, starting
   where you left off), then plays with the saved offset applied.
-- **Sync devices** — finds the projector, checks the second screen, then
+- **Download from Plex** — sign in to Plex, search a cached library listing, download
+  the file locally, then play through the normal dual-screen pipeline.
+- **Sync playback devices** — finds the projector, checks the second screen, then
   measures the on-screen offset with the Mac camera (or a by-eye sweeping bar).
   The offset is saved per receiver.
+- **Test network** — checks 5 GHz wifi, Kodi latency, HTTP throughput to the
+  projector, AirPlay mirror health, and both streams at once.
 
 The projector and second screen are located *while you browse*, since a subnet
 sweep plus Bonjour takes about as long as choosing a film. If either is missing
@@ -126,7 +130,44 @@ larger offset drives it further ahead in the film. Any change is written back to
 the stored calibration for that receiver when you stop, so a correction made
 mid-film is kept.
 
-Settings live in `~/.config/sauna-vlc/config.json`.
+Settings live in `~/.config/sauna-vlc/config.json`. Per-receiver sync offsets
+from **Sync playback devices** (or ↑↓ during playback) are stored under
+`offsets`, keyed by the AirPlay display name, e.g. `"MB16AWP": 120`.
+
+## Plex
+
+Browse shared or owned Plex libraries, download a title to
+`~/.config/sauna-vlc/plex-downloads/`, then play it like any local file. Sign in
+opens plex.tv in your browser (recommended — works with Google, Apple, and 2FA).
+
+```bash
+npm run sauna -- plex sign-in
+npm run sauna -- plex servers
+npm run sauna -- plex search dune
+npm run sauna -- plex search --refresh
+npm run sauna -- plex download <ratingKey>
+```
+
+In the interactive menu, choose **Download from Plex**. Tokens and optional Plex
+settings (`downloadDir`, `cacheMaxAgeMs`, `lastServer`) live in config.json
+under `"plex"`.
+
+## Network test
+
+Checks the paths that matter for dual-screen playback:
+
+```bash
+npm run sauna -- nettest
+npm run sauna -- nettest --kodi 192.168.1.74 --screen 1 --seconds 20
+```
+
+Or choose **Test network** in the menu. It reports:
+
+- **Mac wifi** — 5 GHz vs 2.4 GHz (5 GHz is required)
+- **Projector** — Kodi JSON-RPC latency
+- **HTTP pull** — throughput to the Mars while Kodi pulls a test file from the Mac
+- **AirPlay** — macOS mirror stats (needs Screen Mirroring already on)
+- **Contention** — HTTP + AirPlay together on the same radio
 
 Ctrl-C works anywhere, including mid-scan and mid-playback: it stops the
 projector, kills mpv, closes the media server, flushes the drift log and
@@ -298,7 +339,7 @@ correspondingly late.
 
 ### What to try next, in order
 
-1. **Measure the true offset optically.** **Sync devices → Mac camera** (or
+1. **Measure the true offset optically.** **Sync playback devices → Mac camera** (or
    `sauna optical`) does this: both screens in one camera frame, luminance
    triangle, cross-correlation. A leftover of more than ~40 ms on the check pass
    means the camera setup is wrong, not that the loop is. Repeat with the camera
@@ -329,7 +370,7 @@ correspondingly late.
 ## Calibration
 
 The two display paths have unequal, unmeasured latency (see above), so the loop
-alone cannot put the two pictures together. **Sync devices** in the menu (or
+alone cannot put the two pictures together. **Sync playback devices** in the menu (or
 `sauna optical`) plays a luminance triangle through the ordinary pipeline and
 watches both screens with the Mac camera. Cross-correlation of the two brightness
 traces is the offset; it is stored per receiver.

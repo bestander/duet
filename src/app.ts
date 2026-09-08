@@ -11,40 +11,29 @@ import { browse, resolve as resolveSvc, probePort, scanSubnet, SIGNATURE_PORTS, 
 import { ensureCalibrationClip, haveFfmpeg, SWEEP_SECONDS } from './calibrate.js';
 import { ensureOpticalClip } from './optical/clip.js';
 import { listCameras, resolveCamera } from './optical/camera.js';
+import { confirmCameraFraming } from './optical/framing.js';
 import { measureOptical, OpticalCancelled } from './optical/run.js';
 import { formatLabelPreview } from './optical/preview.js';
 import { spawn } from 'node:child_process';
-import { startPlayback, type Playback } from './playback.js';
+import { startPlayback, type BothPlayback } from './playback.js';
+import type { Player } from './players/types.js';
 import { KodiPlayer } from './players/kodi.js';
 import { fmtTime, now } from './clock.js';
 import { driftBar } from './session.js';
+import { pickPlexFile, signOut } from './plex/ui.js';
+import { runNetworkTest, formatNettestReport } from './nettest/run.js';
+import { resolvePlaybackFile } from './prepare.js';
+import { mirrorScaleHeight, describeMirrorScale } from './mirror.js';
+import { discoverKodiHosts, pingKodiHost, saveKodiHost } from './kodi-discover.js';
 
 const OFFSET_UNSET = 'not calibrated';
 
 // ---------------------------------------------------------------- devices
 
 /** Find Kodi hosts on the network, so the user never types an IP. */
-async function findKodiHosts(): Promise<Host[]> {
-  const scan = await scanSubnet();
-  const hosts = new Map<string, Host>();
-  for (const [ip, ports] of scan) hosts.set(ip, { ip, ports });
-  for (const name of await browse('_googlecast._tcp', 6)) {
-    const svc = await resolveSvc(name, '_googlecast._tcp', 4);
-    if (!svc.ip) continue;
-    const h = hosts.get(svc.ip) ?? { ip: svc.ip, ports: new Set<number>() };
-    h.name = name;
-    h.model ??= svc.txt.md;
-    h.friendly ??= svc.txt.fn;
-    hosts.set(svc.ip, h);
-  }
-  await Promise.all([...hosts.values()].map(async (h) => {
-    h.ports = new Set(
-      (await Promise.all(Object.values(SIGNATURE_PORTS).map(async (p) =>
-        [p, await probePort(h.ip, p, 2000)] as const)))
-        .filter(([, open]) => open).map(([p]) => p),
-    );
-  }));
-  return [...hosts.values()].filter((h) => h.ports.has(SIGNATURE_PORTS.kodiHttp));
+async function findKodiHosts(c: Config): Promise<Host[]> {
+  const ips = await discoverKodiHosts(c, { clearStale: false });
+  return ips.map((ip) => ({ ip, ports: new Set([SIGNATURE_PORTS.kodiHttp]) }));
 }
 
 export interface Located {
@@ -69,17 +58,16 @@ export async function locateDevices(c: Config): Promise<Located> {
 
   // A known-good address is worth a fast check before falling back to a sweep.
   if (c.kodiHost) {
-    try {
-      await new KodiPlayer({
-        host: c.kodiHost, port: c.kodiPort, username: c.kodiUser, password: c.kodiPass,
-      }).ping();
-      host = c.kodiHost;
-    } catch {
-      host = undefined;
+    const saved = c.kodiHost.split(':')[0]!;
+    if (await pingKodiHost(c, c.kodiHost)) {
+      host = saved;
+    } else {
+      delete c.kodiHost;
+      cfgStore.save(c);
     }
   }
   if (!host) {
-    candidates = await findKodiHosts();
+    candidates = await findKodiHosts(c);
     if (candidates.length === 1) host = candidates[0]!.ip;
   }
 
@@ -108,8 +96,152 @@ const SCREEN_HELP = [
   '    (If macOS only offers mirroring, that works too.)',
 ];
 
+function formatDeviceStatus(found: Located, host?: string): string {
+  const h = host ?? found.host;
+  let projector: string;
+  if (h) projector = `Projector ✓ ${h}`;
+  else if (found.candidates.length > 1) {
+    projector = `Projector · ${found.candidates.length} found — pick one`;
+  } else projector = 'Projector ✗ not found';
+
+  const screen = found.display
+    ? `Screen ✓ ${found.display.name}`
+    : 'Screen ✗ not found';
+  return `${projector}  ·  ${screen}`;
+}
+
+function formatPlanStatus(plan: PlaybackPlan): string {
+  if (plan.mode === 'both') return `Both · ${plan.host} · ${plan.display.name}`;
+  if (plan.mode === 'projector') return `Projector · ${plan.host}`;
+  return `Screen · ${plan.display.name}`;
+}
+
+export type PlaybackPlan =
+  | { mode: 'both'; host: string; display: { index: number; name: string } }
+  | { mode: 'projector'; host: string }
+  | { mode: 'screen'; display: { index: number; name: string } };
+
+async function pickProjectorHost(
+  c: Config,
+  found: Located,
+  hooks?: { suspendUi?: () => void; resumeUi?: () => void; onHost?: (host: string) => void },
+): Promise<string | null> {
+  let host = found.host;
+  if (!host && found.candidates.length > 1) {
+    hooks?.suspendUi?.();
+    const pick = await select('Which device is the projector?',
+      found.candidates.map((h) => ({
+        label: h.friendly ?? h.name ?? h.ip,
+        value: h.ip,
+        hint: `${h.ip}${h.model === 'D2333' ? '  Nebula Mars 3' : ''}`,
+      })));
+    hooks?.resumeUi?.();
+    if (pick === null) return null;
+    host = pick;
+  }
+  if (host && host !== c.kodiHost) { await saveKodiHost(c, host); }
+  if (host) hooks?.onHost?.(host);
+  return host ?? null;
+}
+
+/**
+ * Pick where to play: both devices, projector only, or second screen only.
+ * When only one device is available, offers to play on it or check again.
+ */
+async function resolvePlaybackPlan(
+  c: Config,
+  prelocated?: Promise<Located>,
+  hooks?: {
+    onLocated?: (found: Located, host?: string) => void;
+    suspendUi?: () => void;
+    resumeUi?: () => void;
+  },
+): Promise<PlaybackPlan | null> {
+  let pending: Promise<Located> | undefined = prelocated ?? locateWithBusy(c);
+
+  for (;;) {
+    const found = await (pending ?? locateWithBusy(c));
+    pending = undefined;
+    hooks?.onLocated?.(found);
+
+    const host = await pickProjectorHost(c, found, {
+      ...hooks,
+      onHost: (h) => hooks?.onLocated?.(found, h),
+    });
+    if (host === null && found.candidates.length > 1) return null;
+
+    const hasProjector = !!host;
+    const hasScreen = !!found.display;
+
+    if (hasProjector && hasScreen) {
+      hooks?.suspendUi?.();
+      const choice = await select('Where to play?', [
+        {
+          label: 'Both screens',
+          value: 'both',
+          hint: `${host} · ${found.display!.name}`,
+        },
+        { label: 'Projector only', value: 'projector', hint: host! },
+        { label: 'Second screen only', value: 'screen', hint: found.display!.name },
+      ], { footer: '↑↓ move · enter select · esc back' });
+      hooks?.resumeUi?.();
+      if (choice === null) return null;
+      if (choice === 'both') return { mode: 'both', host: host!, display: found.display! };
+      if (choice === 'projector') return { mode: 'projector', host: host! };
+      return { mode: 'screen', display: found.display! };
+    }
+
+    if (hasProjector || hasScreen) {
+      const lines: string[] = ['', formatDeviceStatus(found, host ?? undefined), ''];
+      if (!hasProjector) {
+        lines.push(dim('  Projector:'), ...KODI_HELP.map(dim), '');
+      }
+      if (!hasScreen) {
+        lines.push(dim('  Second screen:'), ...SCREEN_HELP.map(dim), '');
+      }
+
+      const items: Array<Item<string>> = [];
+      if (hasProjector) {
+        items.push({ label: 'Play on projector', value: 'projector', hint: host! });
+      }
+      if (hasScreen) {
+        items.push({ label: 'Play on second screen', value: 'screen', hint: found.display!.name });
+      }
+      items.push({ label: 'Check again', value: 'retry' });
+      items.push({ label: 'Back to menu', value: 'back' });
+
+      const title = hasProjector ? 'Second screen not found' : 'Projector not found';
+      hooks?.suspendUi?.();
+      const choice = await select(title + lines.join('\n'), items, {
+        footer: 'play on what you have, or fix the missing device and check again',
+      });
+      hooks?.resumeUi?.();
+      if (choice === null || choice === 'back') return null;
+      if (choice === 'retry') { pending = locateWithBusy(c); continue; }
+      if (choice === 'projector') return { mode: 'projector', host: host! };
+      return { mode: 'screen', display: found.display! };
+    }
+
+    const lines: string[] = [''];
+    lines.push(`  ${yellow('✗')} Projector      not found`);
+    lines.push(`  ${yellow('✗')} Second screen  not found`);
+    lines.push('');
+    lines.push(dim('  Projector:'), ...KODI_HELP.map(dim), '');
+    lines.push(dim('  Second screen:'), ...SCREEN_HELP.map(dim), '');
+
+    hooks?.suspendUi?.();
+    const again = await select('Devices not ready' + lines.join('\n'), [
+      { label: 'Check again', value: 'retry' },
+      { label: 'Back to menu', value: 'back' },
+    ], { footer: 'fix the above, then check again' });
+    hooks?.resumeUi?.();
+    if (again !== 'retry') return null;
+    pending = locateWithBusy(c);
+  }
+}
+
 async function locateWithBusy(c: Config): Promise<Located> {
-  const busy = showBusy('Sync devices', [
+  const busy = showBusy('Sync playback devices', [
     'Looking for the projector and second screen.',
     dim('Subnet scan and Bonjour — about 20 seconds.'),
   ]);
@@ -127,12 +259,14 @@ async function locateWithBusy(c: Config): Promise<Located> {
 async function deviceGate(
   c: Config,
   prelocated?: Promise<Located>,
+  hooks?: { onLocated?: (found: Located, host?: string) => void },
 ): Promise<{ host: string; display: { index: number; name: string } } | null> {
   let pending: Promise<Located> | undefined = prelocated ?? locateWithBusy(c);
 
   for (;;) {
     const found = await (pending ?? locateWithBusy(c));
     pending = undefined;
+    hooks?.onLocated?.(found);
 
     // Several projectors: ask, rather than guessing.
     let host = found.host;
@@ -145,9 +279,10 @@ async function deviceGate(
         })));
       if (pick === null) return null;
       host = pick;
+      hooks?.onLocated?.(found, host);
     }
 
-    if (host && host !== c.kodiHost) { c.kodiHost = host; cfgStore.save(c); }
+    if (host && host !== c.kodiHost) { await saveKodiHost(c, host); }
 
     if (host && found.display) return { host, display: found.display };
 
@@ -179,7 +314,7 @@ interface TransportResult { accepted: boolean; offsetMs: number }
  * Live playback screen. Shared by calibration and normal viewing: the only
  * difference is whether enter means "save this offset".
  */
-async function transport(pb: Playback, opts: { title: string; subtitle: string; calibrating: boolean }): Promise<TransportResult> {
+async function transport(pb: BothPlayback, opts: { title: string; subtitle: string; calibrating: boolean }): Promise<TransportResult> {
   const { session } = pb;
   void session.run();
   await session.playBoth();
@@ -243,7 +378,7 @@ interface Scrub { target: number; repeats: number; lastAt: number }
  * gesture rather than one per repeat, which the projector could not keep up
  * with anyway.
  */
-async function playbackScreen(pb: Playback, title: string, subtitle: string): Promise<number> {
+async function playbackScreen(pb: BothPlayback, title: string, subtitle: string): Promise<number> {
   const { session } = pb;
   void session.run();
   await session.playBoth();
@@ -329,7 +464,216 @@ async function playbackScreen(pb: Playback, title: string, subtitle: string): Pr
   return finalOffset;
 }
 
+/**
+ * Simple transport for single-device playback — no sync offset or drift bar.
+ */
+async function soloPlaybackScreen(
+  player: Player,
+  cleanup: () => Promise<void>,
+  title: string,
+  subtitle: string,
+  opts: { throughputMbps?: () => number } = {},
+): Promise<void> {
+  await player.play();
+
+  let paused = false;
+  let scrub: Scrub | null = null;
+  let pos = 0;
+  let duration: number | undefined;
+  let cachePercent: number | undefined;
+  const COMMIT_AFTER = 0.28;
+
+  for (;;) {
+    const st = await player.getState().catch(() => null);
+    if (st) {
+      if (st.duration) duration = st.duration;
+      cachePercent = st.cachePercent;
+      if (!scrub) pos = st.pos;
+      paused = !st.playing;
+    }
+
+    const state = scrub ? yellow('SEEK  ') : paused ? 'PAUSED' : green('play  ');
+    const mbps = opts.throughputMbps?.();
+    const stats = [
+      `  ${state}  ${fmtTime(pos)}` +
+        (duration ? dim(` / ${fmtTime(duration)}`) : ''),
+      dim(
+        (cachePercent !== undefined ? `buffer ${cachePercent.toFixed(0)}%   ` : '') +
+        (mbps !== undefined ? `${mbps.toFixed(1)} Mbps` : ''),
+      ),
+    ];
+
+    paint([
+      bold(`  ${title}`),
+      dim(`  ${subtitle}`),
+      dim('  space pause · ← → seek 30s (hold to accelerate) · q quit'),
+      '',
+      ...stats,
+      '',
+      '  ' + progressBar(pos, duration, width() - 4, fmtTime),
+      '',
+    ]);
+
+    const key = await readKey(80);
+
+    if (scrub && now() - scrub.lastAt > COMMIT_AFTER) {
+      const target = scrub.target;
+      scrub = null;
+      await player.seek(target);
+      if (!paused) await player.play();
+      continue;
+    }
+    if (!key) continue;
+
+    if (key.name === 'left' || key.name === 'right') {
+      if (!scrub) {
+        scrub = { target: pos, repeats: 0, lastAt: now() };
+        await player.pause();
+      }
+      const step = seekStep(scrub.repeats);
+      const max = duration ? duration - 2 : Number.MAX_SAFE_INTEGER;
+      scrub.target = Math.min(max, Math.max(0, scrub.target + (key.name === 'right' ? step : -step)));
+      scrub.repeats++;
+      scrub.lastAt = now();
+    } else if (key.name === 'space') {
+      paused = !paused;
+      if (paused) await player.pause(); else await player.play();
+    } else if (key.name === 'q' || key.name === 'escape') break;
+  }
+
+  await cleanup();
+}
+
 // ---------------------------------------------------------------- flows
+
+async function startMoviePlayback(
+  c: Config,
+  file: string,
+  locating: Promise<Located>,
+): Promise<void> {
+  const prog = new StepProgress(basename(file), [
+    { id: 'prepare', label: 'Check file' },
+    { id: 'devices', label: 'Find devices' },
+    { id: 'playback', label: 'Start playback' },
+  ]);
+  prog.start();
+
+  let playFile: string | null = null;
+  try {
+    prog.go('prepare');
+    playFile = await resolvePlaybackFile(c, file, {
+      onProgress: (d) => prog.detail('prepare', d),
+      suspendUi: () => prog.stop(),
+      resumeUi: () => prog.start(),
+    });
+    if (!playFile) {
+      prog.failActive('Cancelled');
+      return;
+    }
+    prog.done('prepare', basename(playFile));
+
+    prog.go('devices', 'Scanning ...');
+    void locating.then((found) => prog.detail('devices', formatDeviceStatus(found)));
+    const plan = await resolvePlaybackPlan(c, locating, {
+      onLocated: (found, host) => prog.detail('devices', formatDeviceStatus(found, host)),
+      suspendUi: () => prog.stop(),
+      resumeUi: () => prog.start(),
+    });
+    if (!plan) {
+      prog.failActive('Cancelled');
+      return;
+    }
+    prog.done('devices', formatPlanStatus(plan));
+
+    const mirrorHeight = mirrorScaleHeight(c);
+    const mirrorNote = describeMirrorScale(mirrorHeight);
+
+    prog.go('playback');
+    switch (plan.mode) {
+      case 'both': {
+        const pb = await startPlayback({
+          file: playFile,
+          mode: 'both',
+          kodiHost: plan.host,
+          kodiPort: c.kodiPort,
+          kodiUser: c.kodiUser,
+          kodiPass: c.kodiPass,
+          screen: plan.display.index,
+          offsetMs: c.offsets[plan.display.name] ?? 0,
+          mirrorHeight,
+          logPath: `logs/drift-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`,
+          onProgress: (m) => prog.detail('playback', m),
+        });
+        prog.done('playback', mirrorNote);
+        prog.stop();
+
+        const { display } = plan;
+        const offset = c.offsets[display.name];
+        const finalOffset = Math.round(await playbackScreen(
+          pb,
+          basename(playFile),
+          offset === undefined
+            ? `${display.name}  ·  mirror ${mirrorNote}  ·  ${yellow('not calibrated')} — ↑↓ to adjust`
+            : `${display.name}  ·  mirror ${mirrorNote}  ·  offset ${offset >= 0 ? '+' : ''}${offset}ms`,
+        ));
+
+        if (finalOffset !== (offset ?? 0)) {
+          c.offsets[display.name] = finalOffset;
+          cfgStore.save(c);
+          await pause('Offset updated', [
+            `  ${display.name}: ${green(`${finalOffset >= 0 ? '+' : ''}${finalOffset} ms`)}` +
+              dim(offset === undefined ? '' : `   (was ${offset >= 0 ? '+' : ''}${offset} ms)`),
+            '',
+            dim('  Adjusted during playback and kept for next time.'),
+          ]);
+        }
+        break;
+      }
+      case 'projector': {
+        const pb = await startPlayback({
+          file: playFile,
+          mode: 'projector',
+          kodiHost: plan.host,
+          kodiPort: c.kodiPort,
+          kodiUser: c.kodiUser,
+          kodiPass: c.kodiPass,
+          onProgress: (m) => prog.detail('playback', m),
+        });
+        prog.done('playback');
+        prog.stop();
+        await soloPlaybackScreen(
+          pb.kodi,
+          () => pb.cleanup(),
+          basename(playFile),
+          `Projector · ${plan.host}`,
+          { throughputMbps: () => pb.server.throughputBps() / 1e6 },
+        );
+        break;
+      }
+      case 'screen': {
+        const pb = await startPlayback({
+          file: playFile,
+          mode: 'screen',
+          screen: plan.display.index,
+          mirrorHeight,
+          onProgress: (m) => prog.detail('playback', m),
+        });
+        prog.done('playback', mirrorNote);
+        prog.stop();
+        await soloPlaybackScreen(
+          pb.mpv,
+          () => pb.cleanup(),
+          basename(playFile),
+          `${plan.display.name}  ·  ${mirrorNote}`,
+        );
+        break;
+      }
+    }
+  } catch (e) {
+    prog.failActive((e as Error).message);
+    await pause('Could not start', [(e as Error).message]);
+  }
+}
 
 async function playMovie(c: Config): Promise<void> {
   // Kick discovery off first: it takes about as long as choosing a film, so
@@ -343,43 +687,38 @@ async function playMovie(c: Config): Promise<void> {
   c.lastDir = dirname(file);
   cfgStore.save(c);
 
-  const devices = await deviceGate(c, locating);
-  if (!devices) return;
-  const { host, display } = devices;
+  await startMoviePlayback(c, file, locating);
+}
 
-  const offset = c.offsets[display.name];
-  clear();
-  console.log(bold('Starting') + '\n');
+async function playFromPlex(c: Config): Promise<void> {
+  const locating = locateDevices(c).catch((): Located => ({ candidates: [], displays: [] }));
+  const file = await pickPlexFile(c);
+  if (!file) { void locating; return; }
+  await startMoviePlayback(cfgStore.load(), file, locating);
+}
 
-  const pb = await startPlayback({
-    file,
-    kodiHost: host,
-    kodiPort: c.kodiPort,
-    kodiUser: c.kodiUser,
-    kodiPass: c.kodiPass,
-    screen: display.index,
-    offsetMs: offset ?? 0,
-    logPath: `logs/drift-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`,
-    onProgress: (m) => console.log(dim('  ' + m)),
+async function plexMenu(c: Config): Promise<void> {
+  const items: Array<Item<string>> = [
+    {
+      label: 'Download and play',
+      value: 'download',
+      hint: c.plex?.token ? 'browse library' : 'sign in first',
+    },
+  ];
+  if (c.plex?.token) {
+    items.push({
+      label: 'Sign out',
+      value: 'signout',
+      hint: c.plex.email ?? c.plex.username,
+    });
+  }
+  const choice = await select('Download from Plex', items, {
+    footer: '↑↓ move · enter select · esc back',
   });
-
-  const finalOffset = Math.round(await playbackScreen(
-    pb,
-    basename(file),
-    offset === undefined
-      ? `${display.name}  ·  ${yellow('not calibrated')} — ↑↓ to adjust, or run Sync devices`
-      : `${display.name}  ·  offset ${offset >= 0 ? '+' : ''}${offset}ms`,
-  ));
-
-  if (finalOffset !== (offset ?? 0)) {
-    c.offsets[display.name] = finalOffset;
-    cfgStore.save(c);
-    await pause('Offset updated', [
-      `  ${display.name}: ${green(`${finalOffset >= 0 ? '+' : ''}${finalOffset} ms`)}` +
-        dim(offset === undefined ? '' : `   (was ${offset >= 0 ? '+' : ''}${offset} ms)`),
-      '',
-      dim('  Adjusted during playback and kept for next time.'),
-    ]);
+  if (choice === 'download') await playFromPlex(c);
+  else if (choice === 'signout') {
+    signOut(c);
+    await pause('Signed out', [dim('Plex token removed from config.')]);
   }
 }
 
@@ -393,7 +732,7 @@ async function syncDevices(c: Config): Promise<void> {
     return;
   }
 
-  const mode = await select('Sync devices', [
+  const mode = await select('Sync playback devices', [
     { label: 'Mac camera', value: 'camera', hint: 'automatic, about a minute' },
     { label: 'By eye', value: 'eye', hint: 'sweeping bar, nudge with arrows' },
   ], { footer: '↑↓ move · enter select · esc back' });
@@ -407,7 +746,7 @@ async function syncByCamera(
   host: string,
   display: { index: number; name: string },
 ): Promise<void> {
-  const listing = showBusy('Sync devices', [
+  const listing = showBusy('Sync playback devices', [
     'Looking for cameras.',
     dim('ffmpeg is listing AVFoundation devices.'),
   ]);
@@ -444,17 +783,17 @@ async function syncByCamera(
     `  Second screen ${display.name}`,
     `  Camera        ${cam.name}`,
     '',
-    'The projector will BLINK then freeze on a red PROJECTOR card. Then the',
-    'second screen blinks and freezes on a green SECOND SCREEN card. If a',
-    'screen stays black, the camera is not the problem — that player is.',
+    'First you will get a camera snapshot so you can confirm both screens',
+    'are fully visible. After that, calibration runs automatically.',
     '',
-    'Point the camera at both screens, side by side, same height. Dim lights.',
+    'Place the screens side by side at the same height. Dim lights.',
     'Turn off projector dynamic contrast / eco / interpolation.',
   ], 'press any key to start');
 
-  const prog = new StepProgress('Sync devices', [
+  const prog = new StepProgress('Sync playback devices', [
     { id: 'clip', label: 'Optical clip' },
     { id: 'players', label: 'Open on both screens' },
+    { id: 'camera', label: 'Frame both screens' },
     { id: 'label-master', label: 'Label projector' },
     { id: 'label-slave', label: 'Label second screen' },
     { id: 'lock-1', label: 'Lock clocks · 10s ramp' },
@@ -466,7 +805,7 @@ async function syncByCamera(
   prog.start();
   prog.go('clip', 'checking');
 
-  let pb: Playback | undefined;
+  let pb: BothPlayback | undefined;
   try {
     const clip = await ensureOpticalClip((m) => prog.detail('clip', m));
     prog.done('clip', 'ready');
@@ -474,15 +813,43 @@ async function syncByCamera(
 
     pb = await startPlayback({
       file: clip,
+      mode: 'both',
       kodiHost: host,
       kodiPort: c.kodiPort,
       kodiUser: c.kodiUser,
       kodiPass: c.kodiPass,
       screen: display.index,
       offsetMs: 0,
+      mirrorHeight: mirrorScaleHeight(c),
       onProgress: (m) => prog.detail('players', m),
     });
     prog.done('players', 'loaded, paused');
+
+    prog.go('camera', 'take a snapshot');
+    const framed = await confirmCameraFraming(pb, cam.index, display.name, async (imagePath) => {
+      prog.stop();
+      spawn('open', ['-g', imagePath], { stdio: 'ignore' }).on('error', () => {});
+      const choice = await select(
+        'Frame both screens in the camera',
+        [
+          { label: 'Both screens fully visible — continue', value: 'ok' as const },
+          { label: 'Take another snapshot', value: 'refresh' as const },
+          { label: 'Cancel', value: 'cancel' as const },
+        ],
+        { footer: 'side by side · same height · dim lights · Preview shows the camera view' },
+      );
+      prog.start();
+      if (choice === 'ok') prog.go('camera', 'confirmed');
+      else if (choice === 'refresh') prog.go('camera', 'another snapshot');
+      else prog.go('camera', 'cancelled');
+      return choice ?? 'cancel';
+    });
+    if (!framed) {
+      prog.stop();
+      await pb.cleanup();
+      return;
+    }
+    prog.done('camera', 'both visible');
 
     const r = await measureOptical(pb, cam.index, ({ phase, detail }) => {
       prog.go(phase, detail);
@@ -533,7 +900,7 @@ async function syncByCamera(
     await pause('Camera calibration failed', [
       `  ${msg}`,
       '',
-      dim('  You can retry, or use Sync devices → By eye.'),
+      dim('  You can retry, or use Sync playback devices → By eye.'),
     ]);
   }
 }
@@ -543,7 +910,7 @@ async function syncByEye(
   host: string,
   display: { index: number; name: string },
 ): Promise<void> {
-  await pause('Sync devices', [
+  await pause('Sync playback devices', [
     `  Projector    ${host}`,
     `  Second screen ${display.name}  (--screen ${display.index})`,
     '',
@@ -554,7 +921,7 @@ async function syncByEye(
     dim('  By eye, expect to land within about one frame (~42ms).'),
   ], 'press any key to start');
 
-  const prog = new StepProgress('Sync devices', [
+  const prog = new StepProgress('Sync playback devices', [
     { id: 'clip', label: 'Calibration clip' },
     { id: 'players', label: 'Open on both screens' },
   ]);
@@ -566,19 +933,21 @@ async function syncByEye(
 
   const pb = await startPlayback({
     file: clip,
+    mode: 'both',
     kodiHost: host,
     kodiPort: c.kodiPort,
     kodiUser: c.kodiUser,
     kodiPass: c.kodiPass,
     screen: display.index,
     offsetMs: c.offsets[display.name] ?? 0,
+    mirrorHeight: mirrorScaleHeight(c),
     onProgress: (m) => prog.detail('players', m),
   });
   prog.done('players', 'loaded');
   prog.stop();
 
   const r = await transport(pb, {
-    title: 'Sync devices',
+    title: 'Sync playback devices',
     subtitle: `${display.name}  ·  saved offset applies to this receiver`,
     calibrating: true,
   });
@@ -591,6 +960,39 @@ async function syncByEye(
       '',
       dim(`  Stored in ${cfgStore.configPath()}`),
     ]);
+  }
+}
+
+async function testNetwork(c: Config): Promise<void> {
+  let busy: { stop: () => void } | undefined;
+  const showLine = (line: string): void => {
+    busy?.stop();
+    busy = showBusy('Network test', [
+      line,
+      dim('AirPlay legs go fullscreen on the second screen.'),
+    ]);
+  };
+  showLine('Checking wifi, projector, HTTP pull, and AirPlay.');
+  try {
+    const report = await runNetworkTest(c, {
+      height: c.nettest?.height,
+      onProgress: showLine,
+      suspendUi: () => { busy?.stop(); busy = undefined; },
+      resumeUi: showLine,
+    });
+    busy?.stop();
+    await pause(
+      report.allOk ? 'Network test' : 'Network test — issues found',
+      [
+        ...formatNettestReport(report),
+        '',
+        dim('  If Screen Mirroring dropped during the mirror tests, reconnect from Control Centre.'),
+      ],
+      'press any key',
+    );
+  } catch (e) {
+    busy?.stop();
+    await pause('Network test failed', [(e as Error).message]);
   }
 }
 
@@ -618,10 +1020,16 @@ export async function runApp(): Promise<void> {
           hint: c.lastFile ? `last: ${basename(c.lastFile)}` : 'browse and start',
         },
         {
-          label: 'Sync devices',
+          label: 'Download from Plex',
+          value: 'plex',
+          hint: c.plex?.email ?? (c.plex?.token ? 'signed in' : 'sign in first'),
+        },
+        {
+          label: 'Sync playback devices',
           value: 'sync',
           hint: offset !== undefined ? `${name}: ${offset >= 0 ? '+' : ''}${offset}ms` : (name ?? OFFSET_UNSET),
         },
+        { label: 'Test network', value: 'net', hint: '5 GHz, Kodi, HTTP, AirPlay' },
         { label: 'Quit', value: 'quit' },
       ];
 
@@ -630,7 +1038,9 @@ export async function runApp(): Promise<void> {
 
       if (choice === null || choice === 'quit') return;
       if (choice === 'play') await playMovie(c);
+      else if (choice === 'plex') await plexMenu(c);
       else if (choice === 'sync') await syncDevices(c);
+      else if (choice === 'net') await testNetwork(c);
     }
   } finally {
     stopInput();
