@@ -5,6 +5,7 @@ import {
   PROJECTOR_LUMA,
   SCREEN_LUMA,
   opticalClipPaths,
+  partialClipPath,
   signalLumaAt,
 } from '../src/optical/clip.js';
 
@@ -14,6 +15,10 @@ describe('coded optical clips', () => {
     assert.match(paths.projector, /optical-projector-v5\.mkv$/);
     assert.match(paths.screen, /optical-screen-v5\.mkv$/);
     assert.notEqual(paths.projector, paths.screen);
+  });
+
+  it('keeps the Matroska extension on partial outputs', () => {
+    assert.equal(partialClipPath('/tmp/optical.mkv'), '/tmp/optical.partial.mkv');
   });
 
   it('keeps source timelines aligned', () => {

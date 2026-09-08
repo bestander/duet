@@ -162,6 +162,10 @@ export interface OpticalClips {
   screen: string;
 }
 
+export function partialClipPath(outputPath: string): string {
+  return outputPath.replace(/\.mkv$/, '.partial.mkv');
+}
+
 function signalRaw(role: OpticalRole): Buffer {
   const start = OPTICAL_TIMELINE.characterizeProjector.start;
   const end = OPTICAL_TIMELINE.check.end;
@@ -181,7 +185,7 @@ async function buildCodedClip(
 ): Promise<void> {
   const rawPath = outputPath.replace(/\.mkv$/, '.signal.gray');
   const signalPath = outputPath.replace(/\.mkv$/, '.signal.mkv');
-  const partialPath = outputPath + '.partial';
+  const partialPath = partialClipPath(outputPath);
   writeFileSync(rawPath, signalRaw(role));
   try {
     await run('ffmpeg', [
