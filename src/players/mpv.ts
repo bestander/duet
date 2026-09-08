@@ -40,6 +40,7 @@ export function displayArgs(
     args.push('--fullscreen=yes');
     if (options.screen !== undefined) args.push(`--fs-screen=${options.screen}`);
     args.push('--macos-geometry-calculation=whole');
+    args.push('--window-maximized=yes', '--border=no');
   }
   return args;
 }
@@ -195,6 +196,9 @@ export class MpvPlayer implements Player {
 
   /** Re-assert fullscreen on the configured display (macOS sometimes opens windowed). */
   async setFullscreen(on = true): Promise<void> {
+    if (on) {
+      await this.set_('window-maximized', true).catch(() => {});
+    }
     if (this.opts.screen !== undefined) {
       await this.set_('fs-screen', this.opts.screen).catch(() => {});
     }

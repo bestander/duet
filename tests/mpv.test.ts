@@ -18,6 +18,8 @@ describe('mpv fullscreen startup', () => {
       '--fullscreen=yes',
       '--fs-screen=1',
       '--macos-geometry-calculation=whole',
+      '--window-maximized=yes',
+      '--border=no',
     ]);
     assert.deepEqual(displayArgs({ screen: 1, fullscreen: false }), [
       '--screen=1',
