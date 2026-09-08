@@ -2,7 +2,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   erodeMask,
+  largestBrightBlob,
   maskArea,
+  positiveDifference,
   saturatedMaskedFraction,
 } from '../src/optical/image.js';
 
@@ -32,5 +34,32 @@ describe('optical mask erosion', () => {
       new Uint8Array([1, 110, 130, 254]),
     ];
     assert.equal(saturatedMaskedFraction(frames, mask), 0.5);
+  });
+
+  it('removes a static bright window before finding the lit screen', () => {
+    const width = 20;
+    const height = 10;
+    const dark = new Uint8Array(width * height).fill(20);
+    const lit = new Uint8Array(dark);
+
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x <= 8; x++) {
+        dark[y * width + x] = 220;
+        lit[y * width + x] = 220;
+      }
+    }
+    for (let y = 2; y <= 7; y++) {
+      for (let x = 12; x <= 18; x++) lit[y * width + x] = 180;
+    }
+
+    const blob = largestBrightBlob(
+      positiveDifference(lit, dark),
+      width,
+      height,
+    );
+    assert.deepEqual(
+      { x0: blob.x0, y0: blob.y0, x1: blob.x1, y1: blob.y1 },
+      { x0: 12, y0: 2, x1: 18, y1: 7 },
+    );
   });
 });

@@ -26,6 +26,20 @@ export function averageFrames(frames: readonly Uint8Array[]): Uint8Array {
   return out;
 }
 
+/** Keep only light added since the all-black baseline. */
+export function positiveDifference(
+  lit: Uint8Array,
+  baseline: Uint8Array,
+  noiseFloor = 4,
+): Uint8Array {
+  if (lit.length !== baseline.length) throw new Error('frame size mismatch');
+  const out = new Uint8Array(lit.length);
+  for (let i = 0; i < lit.length; i++) {
+    out[i] = Math.max(0, lit[i]! - baseline[i]! - noiseFloor);
+  }
+  return out;
+}
+
 function otsu(gray: Uint8Array): number {
   const hist = new Array<number>(256).fill(0);
   for (const p of gray) hist[p]!++;

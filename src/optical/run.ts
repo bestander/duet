@@ -15,6 +15,7 @@ import {
   largestBrightBlob,
   maskArea,
   meanMasked,
+  positiveDifference,
   saturatedMaskedFraction,
   type Blob,
 } from './image.js';
@@ -257,6 +258,18 @@ export async function measureOptical(
   let projectorBlob: Blob;
   let screenBlob: Blob;
   for (;;) {
+    report({ phase: 'label-master', detail: 'capturing dark room baseline' });
+    await showStill(
+      pb,
+      midpoint(OPTICAL_TIMELINE.black),
+      midpoint(OPTICAL_TIMELINE.black),
+    );
+    const baselineFrames = dropWarmup(
+      await captureGray(cameraIndex, 1.5, tick('label-master')),
+      0.4,
+    );
+    const baselineStill = averageFrames(baselineFrames);
+
     report({ phase: 'label-master', detail: 'projector blinking, then red card' });
     await blinkThenHold(pb, 'master');
     const projectorFrames = dropWarmup(
@@ -264,7 +277,11 @@ export async function measureOptical(
       0.4,
     );
     const projectorStill = averageFrames(projectorFrames);
-    projectorBlob = largestBrightBlob(projectorStill, FRAME_W, FRAME_H);
+    projectorBlob = largestBrightBlob(
+      positiveDifference(projectorStill, baselineStill),
+      FRAME_W,
+      FRAME_H,
+    );
 
     report({ phase: 'label-slave', detail: 'second screen blinking, then green card' });
     await blinkThenHold(pb, 'slave');
@@ -273,11 +290,16 @@ export async function measureOptical(
       0.4,
     );
     const screenStill = averageFrames(screenFrames);
-    screenBlob = largestBrightBlob(screenStill, FRAME_W, FRAME_H);
+    screenBlob = largestBrightBlob(
+      positiveDifference(screenStill, baselineStill),
+      FRAME_W,
+      FRAME_H,
+    );
 
     if (overlapFraction(projectorBlob.mask, screenBlob.mask) > 0.5) {
       throw new Error(
-        'the two lit regions overlap — place the displays side by side, both fully in frame.',
+        'camera selected the same changing region twice — keep both displays fully in frame ' +
+          'and move blinking lights or changing reflections out of view.',
       );
     }
 
