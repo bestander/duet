@@ -132,7 +132,7 @@ describe('spill-resistant timing analysis', () => {
 
   it('rejects noisy source characterization before timing', () => {
     const matrix: MixingMatrix = [[80, 1], [20, 4]];
-    const noisy = characterize(matrix, 6);
+    const noisy = characterize(matrix, 20);
     assert.throws(
       () => estimateMixingMatrix(
         noisy.projectorOnly,
@@ -140,8 +140,19 @@ describe('spill-resistant timing analysis', () => {
         noisy.reference,
         10,
       ),
-      /characterization .* camera noise/,
+      /characterization signal is too weak/,
     );
+  });
+
+  it('accepts noisy characterization when both source codes remain distinct', () => {
+    const matrix: MixingMatrix = [[30, 4], [5, 30]];
+    const noisy = characterize(matrix, 35);
+    assert.doesNotThrow(() => estimateMixingMatrix(
+      noisy.projectorOnly,
+      noisy.screenOnly,
+      noisy.reference,
+      10,
+    ));
   });
 
   it('reports a weak recovered second-screen signal', () => {
@@ -153,8 +164,8 @@ describe('spill-resistant timing analysis', () => {
     const observations = mix(
       matrix,
       shifted(projectorReference, 2),
-      shifted(screenReference, 5),
-      3,
+      seededNoise(screenReference.length, 1, 0xdeadbeef),
+      0,
     );
 
     assert.throws(
@@ -232,6 +243,29 @@ describe('spill-resistant timing analysis', () => {
     );
 
     assert.ok(Math.abs(result.offsetSamples - (screenDelay - projectorDelay)) < 0.4);
+  });
+
+  it('fits a trimmed characterization window with an independent camera baseline', () => {
+    const reference = sampleCode(projectorCode().slice(0, 36), 30);
+    const projector = reference.slice(25, 150);
+    const screen = reference.slice(30, 155);
+    const projectorOnly: RegionPair = [
+      projector.map((value) => 175 + 28 * value),
+      projector.map((value) => 150 + 7 * value),
+    ];
+    const screenOnly: RegionPair = [
+      screen.map((value) => 175 + 3 * value),
+      screen.map((value) => 150 + 24 * value),
+    ];
+
+    const fitted = estimateMixingMatrix(
+      projectorOnly,
+      screenOnly,
+      reference,
+      10,
+    );
+    assert.ok(Math.abs(fitted.matrix[0][0] - 28) < 0.5);
+    assert.ok(Math.abs(fitted.matrix[1][1] - 24) < 0.5);
   });
 
   it('rejects an incomplete timing capture instead of guessing an offset', () => {

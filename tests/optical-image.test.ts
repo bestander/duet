@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   erodeMask,
   largestBrightBlob,
+  largestModulatedBlob,
   maskArea,
   periodicAmplitude,
   saturatedMaskedFraction,
@@ -75,10 +76,11 @@ describe('optical mask erosion', () => {
       frames.push(image);
     }
 
-    const blob = largestBrightBlob(
+    const blob = largestModulatedBlob(
       periodicAmplitude(frames, 30, 4),
       width,
       height,
+      0.15,
     );
     assert.deepEqual(
       { x0: blob.x0, y0: blob.y0, x1: blob.x1, y1: blob.y1 },

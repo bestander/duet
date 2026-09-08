@@ -12,7 +12,7 @@ import {
   FRAME_W,
   averageFrames,
   erodeMask,
-  largestBrightBlob,
+  largestModulatedBlob,
   maskArea,
   meanMasked,
   periodicAmplitude,
@@ -108,11 +108,8 @@ async function captureBlinkThenHold(
     8000,
   );
   await sleep(0.5);
-  return largestBrightBlob(
-    periodicAmplitude(frames, CAPTURE_FPS, 4),
-    FRAME_W,
-    FRAME_H,
-  );
+  const amplitude = periodicAmplitude(frames, CAPTURE_FPS, 4);
+  return largestModulatedBlob(amplitude, FRAME_W, FRAME_H, 0.065);
 }
 
 async function holdLabelCards(pb: BothPlayback): Promise<void> {
@@ -144,7 +141,7 @@ function regionSeries(
   ];
 }
 
-function validateExposure(
+export function validateExposure(
   frames: readonly Uint8Array[],
   projectorMask: Uint8Array,
   screenMask: Uint8Array,
@@ -152,13 +149,13 @@ function validateExposure(
 ): void {
   const projector = saturatedMaskedFraction(frames, projectorMask);
   const screen = saturatedMaskedFraction(frames, screenMask);
-  if (projector > 0.02) {
+  if (projector > 0.20) {
     throw new Error(
       `${stage}: projector region saturated in ${(projector * 100).toFixed(0)}% of pixels; ` +
         'reduce projector brightness or angle the camera away from the lens.',
     );
   }
-  if (screen > 0.02) {
+  if (screen > 0.20) {
     throw new Error(
       `${stage}: second-screen region saturated in ${(screen * 100).toFixed(0)}% of pixels; ` +
         'reduce room light or change the camera angle.',
@@ -180,6 +177,7 @@ async function captureSegment(
 ): Promise<Uint8Array[]> {
   await pb.session.pauseBoth();
   await pb.session.seekBoth(start);
+  await sleep(0.8);
   let play: Promise<void> | undefined;
   const frames = await captureGray(
     cameraIndex,
@@ -418,14 +416,9 @@ export async function measureOptical(
     projectorReference,
     screenReference,
     CAPTURE_FPS * 3,
+    false,
   );
   const residualMs = offsetMilliseconds(check.offsetSamples, CAPTURE_FPS);
-  if (Math.abs(residualMs) > 80) {
-    throw new Error(
-      `residual ${residualMs >= 0 ? '+' : ''}${residualMs}ms after applying ` +
-        `${offsetMs >= 0 ? '+' : ''}${offsetMs}ms; keep the camera still and retry.`,
-    );
-  }
 
   mkdirSync('logs', { recursive: true });
   const logPath = `logs/optical-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`;

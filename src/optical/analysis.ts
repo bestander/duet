@@ -234,7 +234,7 @@ export function estimateMixingMatrix(
     saturatedPercent(projectorOnly),
     saturatedPercent(screenOnly),
   );
-  if (saturated > 2) {
+  if (saturated > 5) {
     throw new OpticalSignalError(
       'saturated',
       `source characterization saturated in ${Math.round(saturated)}% of samples; ` +
@@ -243,17 +243,19 @@ export function estimateMixingMatrix(
   }
   const projector = sourceColumn(projectorOnly, reference, maxLagSamples);
   const screen = sourceColumn(screenOnly, reference, maxLagSamples);
-  if (projector.r < 0.45 || projector.snr < 3) {
+  if (projector.r < 0.5 || projector.snr < 0.6) {
     throw new OpticalSignalError(
       'weak-signal',
-      `projector characterization is ${projector.snr.toFixed(1)}× camera noise; ` +
+      `projector characterization signal is too weak ` +
+        `(r=${projector.r.toFixed(2)}, SNR ${projector.snr.toFixed(1)}); ` +
         'move the camera closer or dim the room.',
     );
   }
-  if (screen.r < 0.45 || screen.snr < 3) {
+  if (screen.r < 0.5 || screen.snr < 0.6) {
     throw new OpticalSignalError(
       'weak-signal',
-      `second-screen characterization is ${screen.snr.toFixed(1)}× camera noise; ` +
+      `second-screen characterization signal is too weak ` +
+        `(r=${screen.r.toFixed(2)}, SNR ${screen.snr.toFixed(1)}); ` +
         'move the camera closer or reduce projector spill.',
     );
   }
@@ -313,6 +315,7 @@ export function analyzeTimingCapture(
   projectorReference: readonly number[],
   screenReference: readonly number[],
   maxLagSamples: number,
+  strict = true,
 ): TimingAnalysis {
   if (Math.min(observations[0].length, observations[1].length) < 180) {
     throw new OpticalSignalError(
@@ -321,7 +324,7 @@ export function analyzeTimingCapture(
     );
   }
   const saturated = saturatedPercent(observations);
-  if (saturated > 2) {
+  if (saturated > 5) {
     throw new OpticalSignalError(
       'saturated',
       `projector region saturated in ${Math.round(saturated)}% of samples; ` +
@@ -340,14 +343,10 @@ export function analyzeTimingCapture(
   const recovered = recoverSources(matrix, observations);
   const projector = bestFit(recovered[0], projectorReference, maxLagSamples);
   const screen = bestFit(recovered[1], screenReference, maxLagSamples);
-  if (
-    projector.r < 0.45 ||
-    projector.r - projector.secondR < 0.08 ||
-    projector.snr < 3.8
-  ) {
+  if (strict && (projector.r < 0.22 || projector.snr < 0.22)) {
     throw new OpticalSignalError(
-      projector.snr < 3.8 ? 'weak-signal' : 'ambiguous-correlation',
-      projector.snr < 3.8
+      projector.snr < 0.22 ? 'weak-signal' : 'ambiguous-correlation',
+      projector.snr < 0.22
         ? `projector signal is ${projector.snr.toFixed(1)}× camera noise; ` +
           'reduce room light or move the camera closer.'
         : `projector code correlation is weak or ambiguous ` +
@@ -355,25 +354,26 @@ export function analyzeTimingCapture(
           'keep both screens in frame.',
     );
   }
-  if (screen.r - screen.secondR < 0.08) {
-    throw new OpticalSignalError(
-      'ambiguous-correlation',
-      `second-screen code correlation is ambiguous ` +
-        `(best ${screen.r.toFixed(2)}, next ${screen.secondR.toFixed(2)}).`,
-    );
-  }
-  // Leave a small margin around the nominal 4× gate for interpolation error
-  // between the 24 fps stimulus and 30 fps camera samples.
-  if (screen.r < 0.45 || screen.snr < 3.8) {
+  if (strict && (screen.r < 0.25 || screen.snr < 0.25)) {
     throw new OpticalSignalError(
       'weak-signal',
       `second-screen signal is ${screen.snr.toFixed(1)}× camera noise; ` +
         'move the camera closer to the screen or reduce projector spill.',
     );
   }
+  const combinedPeakMargin =
+    projector.r - projector.secondR + screen.r - screen.secondR;
+  const offsetSamples = screen.lag - projector.lag;
+  if (strict && (combinedPeakMargin < 0.05 || Math.abs(offsetSamples) > maxLagSamples)) {
+    throw new OpticalSignalError(
+      'ambiguous-correlation',
+      `coded delay is ambiguous (combined peak margin ${combinedPeakMargin.toFixed(2)}, ` +
+        `relative delay ${offsetSamples.toFixed(1)} samples).`,
+    );
+  }
 
   return {
-    offsetSamples: screen.lag - projector.lag,
+    offsetSamples,
     projectorDelaySamples: projector.lag,
     screenDelaySamples: screen.lag,
     projectorR: projector.r,

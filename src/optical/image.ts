@@ -98,9 +98,14 @@ function otsu(gray: Uint8Array): number {
  * Largest 4-connected bright region. Handshake frames have one lit screen;
  * taking the single biggest blob ignores lamps and the other (dark) panel.
  */
-export function largestBrightBlob(gray: Uint8Array, w: number, h: number): Blob {
+export function largestBrightBlob(
+  gray: Uint8Array,
+  w: number,
+  h: number,
+  minimumThreshold = 40,
+): Blob {
   if (gray.length !== w * h) throw new Error(`expected ${w * h} pixels, got ${gray.length}`);
-  const t = Math.max(40, otsu(gray));
+  const t = Math.max(minimumThreshold, otsu(gray));
   const visited = new Uint8Array(gray.length);
   let best: Blob | null = null;
 
@@ -150,6 +155,33 @@ export function largestBrightBlob(gray: Uint8Array, w: number, h: number): Blob 
     );
   }
   return best;
+}
+
+/**
+ * Find a stable high-modulation core without assuming an absolute camera gain.
+ * The threshold descends until one connected region reaches the target area.
+ */
+export function largestModulatedBlob(
+  amplitude: Uint8Array,
+  w: number,
+  h: number,
+  targetAreaFraction = 0.04,
+): Blob {
+  const targetArea = w * h * targetAreaFraction;
+  let maximum = 0;
+  for (const value of amplitude) maximum = Math.max(maximum, value);
+  let last: Blob | undefined;
+  for (let threshold = maximum - 1; threshold >= 0; threshold--) {
+    try {
+      const blob = largestBrightBlob(amplitude, w, h, threshold);
+      last = blob;
+      if (blob.area >= targetArea) return blob;
+    } catch {
+      // No connected component has reached the normal minimum area yet.
+    }
+  }
+  if (last) return last;
+  return largestBrightBlob(amplitude, w, h, 0);
 }
 
 export function meanMasked(frame: Uint8Array, mask: Uint8Array): number {
