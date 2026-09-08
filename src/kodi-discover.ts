@@ -1,7 +1,7 @@
 import type { Config } from './config.js';
 import * as cfgStore from './config.js';
 import { KodiPlayer } from './players/kodi.js';
-import { browse, resolve as resolveSvc, scanSubnet, SIGNATURE_PORTS } from './discover.js';
+import { browse, resolve as resolveSvc, scanSubnet, KODI_DISCOVERY_PORTS } from './discover.js';
 
 function splitHost(spec: string): { host: string; port?: number } {
   const [host, p] = spec.split(':');
@@ -66,16 +66,14 @@ export async function discoverKodiHosts(
     }
   }
 
-  if (found.length === 0) {
-    opts.onProgress?.('Scanning for Kodi ...');
-  }
+  // A live saved/preferred host is enough. A full subnet sweep of AirPlay
+  // ports (7000/7100) knocks Screen Mirroring offline, which is why nettest
+  // used to drop the second screen during "Finding projector".
+  if (found.length > 0) return found;
 
-  const scan = await scanSubnet();
-  const portHits = [...scan.entries()]
-    .filter(([, ports]) => ports.has(SIGNATURE_PORTS.kodiHttp))
-    .map(([ip]) => ip);
-
-  for (const ip of portHits) await trySpec(ip);
+  opts.onProgress?.('Scanning for Kodi ...');
+  const scan = await scanSubnet(KODI_DISCOVERY_PORTS);
+  for (const ip of scan.keys()) await trySpec(ip);
 
   for (const name of await browse('_googlecast._tcp', 4)) {
     const svc = await resolveSvc(name, '_googlecast._tcp', 3);

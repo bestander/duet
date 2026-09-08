@@ -113,6 +113,12 @@ export const SIGNATURE_PORTS = {
   kodiHttp: 8080,
 } as const;
 
+/**
+ * Ports that are safe to sweep while macOS Screen Mirroring is connected.
+ * Probing AirPlay 7000/7100 on a live receiver resets the extended display.
+ */
+export const KODI_DISCOVERY_PORTS = [SIGNATURE_PORTS.kodiHttp];
+
 export interface Host {
   ip: string;
   ports: Set<number>;
@@ -139,6 +145,10 @@ export function classify(h: Host): Role {
  * missing from one browse and present in the next, and some receivers (the
  * EZCast module in the ASUS, for one) never advertise the service they are
  * actually running. A direct connect is slower but it does not lie.
+ *
+ * Default includes AirPlay ports — do not use that default while Screen
+ * Mirroring is connected; those probes reset the extended display. Kodi
+ * lookup uses KODI_DISCOVERY_PORTS instead.
  */
 export async function scanSubnet(
   ports: number[] = Object.values(SIGNATURE_PORTS),

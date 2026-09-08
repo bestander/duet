@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseChannel, parseWifiJson, formatWifi } from '../src/nettest/wifi.js';
+import { KODI_DISCOVERY_PORTS, SIGNATURE_PORTS } from '../src/discover.js';
 
 describe('nettest wifi', () => {
   it('parseChannel detects 5 GHz', () => {
@@ -45,5 +46,13 @@ describe('nettest wifi', () => {
     });
     assert.equal(f.ok, false);
     assert.match(f.line, /✗/);
+  });
+});
+
+describe('kodi discovery ports', () => {
+  it('does not probe AirPlay ports that reset Screen Mirroring', () => {
+    assert.equal(KODI_DISCOVERY_PORTS.includes(SIGNATURE_PORTS.airplayHttp), false);
+    assert.equal(KODI_DISCOVERY_PORTS.includes(SIGNATURE_PORTS.airplayVideo), false);
+    assert.deepEqual(KODI_DISCOVERY_PORTS, [SIGNATURE_PORTS.kodiHttp]);
   });
 });
