@@ -122,6 +122,42 @@ export function meanMasked(frame: Uint8Array, mask: Uint8Array): number {
   return n > 0 ? sum / n : 0;
 }
 
+export function maskArea(mask: Uint8Array): number {
+  let area = 0;
+  for (const value of mask) area += value ? 1 : 0;
+  return area;
+}
+
+/** Remove screen edges, where projector spill and wall reflections are strongest. */
+export function erodeMask(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  radius: number,
+): Uint8Array {
+  if (mask.length !== width * height) {
+    throw new Error(`expected ${width * height} mask pixels, got ${mask.length}`);
+  }
+  const r = Math.max(0, Math.floor(radius));
+  if (r === 0) return Uint8Array.from(mask);
+  const out = new Uint8Array(mask.length);
+  for (let y = r; y < height - r; y++) {
+    for (let x = r; x < width - r; x++) {
+      let keep = true;
+      for (let dy = -r; dy <= r && keep; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (!mask[(y + dy) * width + x + dx]) {
+            keep = false;
+            break;
+          }
+        }
+      }
+      if (keep) out[y * width + x] = 1;
+    }
+  }
+  return out;
+}
+
 export function lumaSeries(frames: readonly Uint8Array[], mask: Uint8Array): number[] {
   return frames.map((f) => meanMasked(f, mask));
 }
