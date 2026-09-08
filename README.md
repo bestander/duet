@@ -162,10 +162,13 @@ The sync loop aligns **playback clocks** (~19 ms); the two **pictures** can stil
 1. Both players hold colour cards (red projector, green second screen); you get a **camera snapshot** to confirm both screens are fully in frame.
 2. Duet measures how much projector light leaks into each camera region, then measures the second screen independently.
 3. Distinct grayscale codes play on both screens. Duet separates their mixed light, estimates each code's arrival time, applies the offset, and verifies the residual.
+4. A burned-in timer plays with the offset applied. Duet opens three camera snapshots so you can verify that both screens show the same timestamp and frame number before saving.
 
 The projector code is limited to 60% video luma so it is less likely to overpower the camera. Timing remains grayscale—red/green are only identification cards because camera white balance and display color processing make chroma unreliable.
 
 Point the camera so both screens are **side by side, same height**. Continuity Camera (unlocked iPhone) works. Dim lights; turn off projector dynamic contrast. If calibration cannot separate the optical paths, it reports saturation, signal-to-noise, or projector-spill measurements instead of a generic weak correlation.
+
+The final timer comparison checks relative screen timing to one video frame (about 42 ms). It cannot measure absolute display latency because camera latency is unknown.
 
 ### By eye
 

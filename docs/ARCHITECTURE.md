@@ -149,6 +149,10 @@ Failure diagnostics name the failed quantity: clipping percentage, screen signal
 2. Label screens, erode their masks, and characterize cross-talk.
 3. Sync loop runs during coded measurement.
 4. Recover both optical sources, apply their relative delay, and check the residual.
+5. Seek both players to a source-specific timer segment while retaining the offset.
+6. Capture three camera samples and require the user to confirm matching burned-in timestamps and frame numbers before saving.
+
+The timer is an independent human check for false correlation peaks or changed buffering. At 24000/1001 fps it resolves relative screen timing to about 41.7 ms; it does not measure absolute display latency because camera delay is unknown.
 
 By-eye **sweeping bar** (`calibrate.ts`) remains as fallback (~one frame precision).
 
