@@ -40,13 +40,13 @@ git add src/optical/bitmap.ts tests/optical-bitmap.test.ts
 git commit -m "Render optical validation timer frames"
 ```
 
-### Task 2: v6 clips with validation segment
+### Task 2: v7 clips with validation segment
 
 **Files:**
 - Modify: `src/optical/clip.ts`
 - Modify: `tests/optical-clip.test.ts`
 
-- [ ] Update tests first to require `optical-projector-v6.mkv`, `optical-screen-v6.mkv`, and `OPTICAL_TIMELINE.validation = { start: 71, end: 81 }`.
+- [ ] Update tests first to require `optical-projector-v7.mkv`, `optical-screen-v7.mkv`, and `OPTICAL_TIMELINE.validation = { start: 71, end: 81 }`.
 - [ ] Add a test that `validationFrame(role, 0)` gives both roles the same timestamp/frame number while preserving different labels.
 - [ ] Run `node --import tsx --test tests/optical-clip.test.ts`; expect v5/path/timeline failures.
 - [ ] Generate 320×180 RGB timer frames for 10 seconds at 24000/1001 fps, encode one validation MKV per role, and append it after the existing signal segment.
@@ -54,8 +54,8 @@ git commit -m "Render optical validation timer frames"
 - [ ] Run focused tests and generate both clips. Verify equal duration with:
 
 ```bash
-ffprobe -v error -show_entries format=duration -of default=nw=1 <projector-v6>
-ffprobe -v error -show_entries format=duration -of default=nw=1 <screen-v6>
+ffprobe -v error -show_entries format=duration -of default=nw=1 <projector-v7>
+ffprobe -v error -show_entries format=duration -of default=nw=1 <screen-v7>
 ```
 
 - [ ] Commit:
