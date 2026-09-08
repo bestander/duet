@@ -111,6 +111,8 @@ describe('spill-resistant timing analysis', () => {
     assert.ok(Math.abs(result.offsetSamples - 3.25) < 0.35, `${result.offsetSamples}`);
     assert.ok(result.projectorR > 0.8);
     assert.ok(result.screenR > 0.8);
+    assert.ok(result.projectorR <= 1);
+    assert.ok(result.screenR <= 1);
     assert.ok(result.spillRatio > 5);
   });
 
@@ -125,6 +127,20 @@ describe('spill-resistant timing analysis', () => {
       () => estimateMixingMatrix(projectorOnly, screenOnly, reference, 4),
       (error: unknown) =>
         error instanceof OpticalSignalError && error.code === 'ill-conditioned',
+    );
+  });
+
+  it('rejects noisy source characterization before timing', () => {
+    const matrix: MixingMatrix = [[80, 1], [20, 4]];
+    const noisy = characterize(matrix, 6);
+    assert.throws(
+      () => estimateMixingMatrix(
+        noisy.projectorOnly,
+        noisy.screenOnly,
+        noisy.reference,
+        10,
+      ),
+      /characterization .* camera noise/,
     );
   });
 
@@ -154,7 +170,7 @@ describe('spill-resistant timing analysis', () => {
   });
 
   it('reports camera clipping with a measured percentage', () => {
-    const matrix: MixingMatrix = [[170, 70], [120, 60]];
+    const matrix: MixingMatrix = [[95, 40], [55, 30]];
     const char = characterize(matrix);
     const fitted = estimateMixingMatrix(char.projectorOnly, char.screenOnly, char.reference, 10);
     const projectorReference = sampleCode(projectorCode(), 30);
@@ -216,5 +232,29 @@ describe('spill-resistant timing analysis', () => {
     );
 
     assert.ok(Math.abs(result.offsetSamples - (screenDelay - projectorDelay)) < 0.4);
+  });
+
+  it('rejects an incomplete timing capture instead of guessing an offset', () => {
+    const matrix: MixingMatrix = [[85, 7], [55, 14]];
+    const char = characterize(matrix);
+    const fitted = estimateMixingMatrix(char.projectorOnly, char.screenOnly, char.reference, 10);
+    const projectorReference = sampleCode(projectorCode(), 30);
+    const screenReference = sampleCode(screenCode(), 30);
+    const observations = mix(
+      matrix,
+      shifted(projectorReference, 2).slice(0, 90),
+      shifted(screenReference, 6).slice(0, 90),
+    );
+
+    assert.throws(
+      () => analyzeTimingCapture(
+        observations,
+        fitted.matrix,
+        projectorReference,
+        screenReference,
+        12,
+      ),
+      /capture too short/,
+    );
   });
 });

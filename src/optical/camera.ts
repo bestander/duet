@@ -49,6 +49,27 @@ const CAMERA_HELP =
   'macOS blocked the camera. System Settings → Privacy & Security → Camera, ' +
   'and enable Terminal, iTerm, Cursor, or whichever app you use to run duet.';
 
+export function validateCaptureResult(
+  exitCode: number,
+  frameCount: number,
+  expectedFrames: number,
+  stderr: string,
+): void {
+  if (exitCode !== 0) {
+    if (/not permitted|permission|Cannot open|Input\/output error/i.test(stderr)) {
+      throw new Error(CAMERA_HELP);
+    }
+    throw new Error(stderr.trim() || `ffmpeg camera capture exited ${exitCode}`);
+  }
+  const minimumFrames = Math.max(5, Math.floor(expectedFrames * 0.9));
+  if (frameCount < minimumFrames) {
+    throw new Error(
+      `camera capture ended early: received ${frameCount} of about ${expectedFrames} frames. ` +
+        CAMERA_HELP,
+    );
+  }
+}
+
 export async function listCameras(): Promise<Camera[]> {
   let stderr = '';
   try {
@@ -105,6 +126,7 @@ export async function captureGray(
   seconds: number,
   onTick?: (elapsedSec: number, totalSec: number) => void,
   onFrame?: (frame: Uint8Array) => void,
+  onStarted?: () => void,
 ): Promise<Uint8Array[]> {
   const frameSize = FRAME_W * FRAME_H;
   const args = [
@@ -114,6 +136,7 @@ export async function captureGray(
     '-i', `${cameraIndex}:none`,
     '-an',
     '-t', seconds.toFixed(2),
+    '-frames:v', String(Math.max(1, Math.ceil(seconds * CAPTURE_FPS))),
     '-vf', `scale=${FRAME_W}:${FRAME_H}:force_original_aspect_ratio=decrease,` +
       `pad=${FRAME_W}:${FRAME_H}:(ow-iw)/2:(oh-ih)/2,format=gray`,
     '-f', 'rawvideo', 'pipe:1',
@@ -126,12 +149,17 @@ export async function captureGray(
 
   const chunks: Buffer[] = [];
   let leftover = Buffer.alloc(0);
+  let started = false;
   proc.stdout.on('data', (d: Buffer) => {
     chunks.push(d);
-    if (!onFrame) return;
+    if (!onFrame && !onStarted) return;
     leftover = Buffer.concat([leftover, d]);
     while (leftover.length >= frameSize) {
-      onFrame(Uint8Array.from(leftover.subarray(0, frameSize)));
+      if (!started) {
+        started = true;
+        onStarted?.();
+      }
+      onFrame?.(Uint8Array.from(leftover.subarray(0, frameSize)));
       leftover = leftover.subarray(frameSize);
     }
   });
@@ -139,34 +167,37 @@ export async function captureGray(
   const t0 = Date.now();
   onTick?.(0, seconds);
   const ticker = onTick
-    ? setInterval(() => onTick(Math.min(seconds, (Date.now() - t0) / 1000), seconds), 200)
+    ? setInterval(() => onTick((Date.now() - t0) / 1000, seconds), 200)
     : undefined;
 
+  const openBudgetMs = 15_000;
+  const hardMs = openBudgetMs + seconds * 1000 + 2_000;
   const code: number = await new Promise((resolve, reject) => {
-    proc.once('error', (e) => reject(new Error(
-      e.message.includes('ENOENT') ? 'ffmpeg not found — brew install ffmpeg' : e.message,
-    )));
-    proc.once('close', (c) => resolve(c ?? 1));
+    const killer = setTimeout(() => {
+      proc.kill('SIGTERM');
+      setTimeout(() => {
+        if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+      }, 2000);
+    }, hardMs);
+    proc.once('error', (e) => {
+      clearTimeout(killer);
+      reject(new Error(
+        e.message.includes('ENOENT') ? 'ffmpeg not found — brew install ffmpeg' : e.message,
+      ));
+    });
+    proc.once('close', (c) => {
+      clearTimeout(killer);
+      resolve(c ?? 1);
+    });
   });
   if (ticker) clearInterval(ticker);
   onTick?.(seconds, seconds);
   unregister();
 
-  if (code !== 0) {
-    if (/not permitted|permission|Cannot open|Input\/output error/i.test(stderr)) {
-      throw new Error(CAMERA_HELP);
-    }
-    throw new Error(stderr.trim() || `ffmpeg camera capture exited ${code}`);
-  }
-
   const buf = Buffer.concat(chunks);
   const n = Math.floor(buf.length / frameSize);
-  if (n < 5) {
-    throw new Error(
-      (stderr.trim() ? stderr.trim() + '\n' : '') +
-        `camera produced ${n} frames (need more than a handful). ${CAMERA_HELP}`,
-    );
-  }
+  validateCaptureResult(code, n, Math.ceil(seconds * CAPTURE_FPS), stderr);
+
   const frames: Uint8Array[] = [];
   for (let i = 0; i < n; i++) {
     frames.push(Uint8Array.from(buf.subarray(i * frameSize, (i + 1) * frameSize)));

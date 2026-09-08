@@ -128,6 +128,23 @@ export function maskArea(mask: Uint8Array): number {
   return area;
 }
 
+export function saturatedMaskedFraction(
+  frames: readonly Uint8Array[],
+  mask: Uint8Array,
+): number {
+  let saturated = 0;
+  let samples = 0;
+  for (const frame of frames) {
+    if (frame.length !== mask.length) throw new Error('frame and mask sizes differ');
+    for (let i = 0; i < mask.length; i++) {
+      if (!mask[i]) continue;
+      samples++;
+      if (frame[i]! <= 2 || frame[i]! >= 253) saturated++;
+    }
+  }
+  return samples > 0 ? saturated / samples : 1;
+}
+
 /** Remove screen edges, where projector spill and wall reflections are strongest. */
 export function erodeMask(
   mask: Uint8Array,

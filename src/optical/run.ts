@@ -11,6 +11,7 @@ import {
   largestBrightBlob,
   maskArea,
   meanMasked,
+  saturatedMaskedFraction,
   type Blob,
 } from './image.js';
 import {
@@ -87,33 +88,6 @@ async function holdLabelCards(pb: BothPlayback): Promise<void> {
   );
 }
 
-async function waitReady(
-  pb: BothPlayback,
-  timeoutSec: number,
-  onTick?: (detail: string) => void,
-): Promise<void> {
-  const deadline = Date.now() + timeoutSec * 1000;
-  while (Date.now() < deadline) {
-    const summary = pb.session.summary;
-    if (
-      summary &&
-      Number.isFinite(summary.errorMs) &&
-      Math.abs(summary.errorMs) < 60 &&
-      !summary.parked &&
-      summary.action.reason !== 'warming up' &&
-      summary.action.reason !== 'hold'
-    ) {
-      return;
-    }
-    const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-    const error = summary && Number.isFinite(summary.errorMs)
-      ? `${summary.errorMs >= 0 ? '+' : ''}${summary.errorMs.toFixed(0)}ms`
-      : 'warming up';
-    onTick?.(`clocks ${error} · ${left}s`);
-    await sleep(0.25);
-  }
-}
-
 function overlapFraction(a: Uint8Array, b: Uint8Array): number {
   let overlap = 0;
   let union = 0;
@@ -135,6 +109,28 @@ function regionSeries(
   ];
 }
 
+function validateExposure(
+  frames: readonly Uint8Array[],
+  projectorMask: Uint8Array,
+  screenMask: Uint8Array,
+  stage: string,
+): void {
+  const projector = saturatedMaskedFraction(frames, projectorMask);
+  const screen = saturatedMaskedFraction(frames, screenMask);
+  if (projector > 0.02) {
+    throw new Error(
+      `${stage}: projector region saturated in ${(projector * 100).toFixed(0)}% of pixels; ` +
+        'reduce projector brightness or angle the camera away from the lens.',
+    );
+  }
+  if (screen > 0.02) {
+    throw new Error(
+      `${stage}: second-screen region saturated in ${(screen * 100).toFixed(0)}% of pixels; ` +
+        'reduce room light or change the camera angle.',
+    );
+  }
+}
+
 export function offsetMilliseconds(samples: number, fps: number): number {
   return Math.round((samples / fps) * 1000);
 }
@@ -144,13 +140,22 @@ async function captureSegment(
   cameraIndex: number,
   start: number,
   seconds: number,
+  warmupSeconds: number,
   onTick: (elapsed: number, total: number) => void,
 ): Promise<Uint8Array[]> {
-  await pb.session.seekBoth(start);
-  await pb.session.playBoth();
-  const frames = await captureGray(cameraIndex, seconds, onTick);
   await pb.session.pauseBoth();
-  return frames;
+  await pb.session.seekBoth(start);
+  let play: Promise<void> | undefined;
+  const frames = await captureGray(
+    cameraIndex,
+    seconds,
+    onTick,
+    undefined,
+    () => { play = pb.session.playBoth(); },
+  );
+  await play;
+  await pb.session.pauseBoth();
+  return dropWarmup(frames, warmupSeconds);
 }
 
 function timingCsv(
@@ -274,9 +279,11 @@ export async function measureOptical(
     pb,
     cameraIndex,
     OPTICAL_TIMELINE.characterizeProjector.start,
-    4.5,
+    6,
+    1,
     tick('characterize-projector'),
   );
+  validateExposure(projectorOnlyFrames, projectorMask, screenMask, 'projector characterization');
   const projectorOnly = regionSeries(projectorOnlyFrames, projectorMask, screenMask);
 
   report({ phase: 'characterize-screen', detail: 'measuring second-screen signal' });
@@ -284,9 +291,11 @@ export async function measureOptical(
     pb,
     cameraIndex,
     OPTICAL_TIMELINE.characterizeScreen.start,
-    4.5,
+    6,
+    1,
     tick('characterize-screen'),
   );
+  validateExposure(screenOnlyFrames, projectorMask, screenMask, 'screen characterization');
   const screenOnly = regionSeries(screenOnlyFrames, projectorMask, screenMask);
   const mixing = estimateMixingMatrix(
     projectorOnly,
@@ -299,14 +308,16 @@ export async function measureOptical(
     detail: `spill ${mixing.spillRatio.toFixed(1)}× · condition ${mixing.condition.toFixed(1)}`,
   });
 
-  report({ phase: 'lock', detail: 'locking playback clocks' });
-  await pb.session.seekBoth(OPTICAL_TIMELINE.timing.start);
-  await pb.session.playBoth();
-  await waitReady(pb, 8, (detail) => report({ phase: 'lock', detail }));
-
-  report({ phase: 'measure', detail: 'watching distinct brightness codes' });
-  const timingFrames = await captureGray(cameraIndex, 14, tick('measure'));
-  await pb.session.pauseBoth();
+  report({ phase: 'lock', detail: 'camera ready, then 4s clock warmup' });
+  const timingFrames = await captureSegment(
+    pb,
+    cameraIndex,
+    OPTICAL_TIMELINE.timing.start,
+    18,
+    4,
+    tick('measure'),
+  );
+  validateExposure(timingFrames, projectorMask, screenMask, 'coded timing');
   const observations = regionSeries(timingFrames, projectorMask, screenMask);
   const projectorReference = sampleCode(projectorCode(), CAPTURE_FPS);
   const screenReference = sampleCode(screenCode(), CAPTURE_FPS);
@@ -321,13 +332,16 @@ export async function measureOptical(
 
   report({ phase: 'apply', detail: `applying ${offsetMs >= 0 ? '+' : ''}${offsetMs}ms` });
   pb.session.setOffsetMs(offsetMs);
-  await pb.session.seekBoth(OPTICAL_TIMELINE.check.start);
-  await pb.session.playBoth();
-  await waitReady(pb, 8, (detail) => report({ phase: 'apply', detail }));
-
   report({ phase: 'check', detail: 'verifying leftover error' });
-  const checkFrames = await captureGray(cameraIndex, 12, tick('check'));
-  await pb.session.pauseBoth();
+  const checkFrames = await captureSegment(
+    pb,
+    cameraIndex,
+    OPTICAL_TIMELINE.check.start,
+    16,
+    4,
+    tick('check'),
+  );
+  validateExposure(checkFrames, projectorMask, screenMask, 'residual check');
   const checkObservations = regionSeries(checkFrames, projectorMask, screenMask);
   const check = analyzeTimingCapture(
     checkObservations,

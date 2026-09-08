@@ -159,11 +159,13 @@ The sync loop aligns **playback clocks** (~19 ms); the two **pictures** can stil
 
 **Sync playback devices → Mac camera** (or `duet optical`):
 
-1. Both players open on black; you get a **camera snapshot** to confirm both screens are fully in frame.
-2. The projector blinks, then holds a red **PROJECTOR** card; the second screen blinks, then holds a green **SECOND SCREEN** card.
-3. Luminance triangles play while the Mac camera watches both screens; cross-correlation yields the offset.
+1. Both players hold colour cards (red projector, green second screen); you get a **camera snapshot** to confirm both screens are fully in frame.
+2. Duet measures how much projector light leaks into each camera region, then measures the second screen independently.
+3. Distinct grayscale codes play on both screens. Duet separates their mixed light, estimates each code's arrival time, applies the offset, and verifies the residual.
 
-Point the camera so both screens are **side by side, same height**. Continuity Camera (unlocked iPhone) works. Dim lights; turn off projector eco / dynamic contrast.
+The projector code is limited to 60% video luma so it is less likely to overpower the camera. Timing remains grayscale—red/green are only identification cards because camera white balance and display color processing make chroma unreliable.
+
+Point the camera so both screens are **side by side, same height**. Continuity Camera (unlocked iPhone) works. Dim lights; turn off projector dynamic contrast. If calibration cannot separate the optical paths, it reports saturation, signal-to-noise, or projector-spill measurements instead of a generic weak correlation.
 
 ### By eye
 

@@ -120,32 +120,35 @@ The loop controls the first term (~19 ms). The second term is unknown without lo
 
 ## Optical calibration
 
-Software cannot observe photons. Calibration plays a **luminance triangle** through the normal pipeline while a Mac camera watches both screens.
+Software cannot observe photons. Calibration plays source-specific **grayscale temporal codes** through the normal pipelines while a Mac camera watches both screens.
 
-### Why luma triangles
+### Why coded luma
 
-- **Whole-screen mean brightness** — no edge detection or geometry; survives defocus and keystone.
+- **Distinct source codes** — the camera can separate projector spill from direct second-screen light instead of assuming each camera region contains only one source.
+- **Characterized optical mixing** — each source varies alone first, producing a 2×2 matrix that is inverted during timing measurement.
+- **Interior screen masks** — eroded regions avoid borders, wall spill, and reflections.
 - **Luma not chroma** — survives AirPlay 4:2:0; avoids DLP vs LCD colour mismatch.
-- **Cross-correlation** — recovers lag independent of per-screen gain/gamma.
+- **Limited projector stimulus** — projector video uses 20–60% luma; the screen uses 20–85%.
+- **Code correlation** — recovers each source's camera arrival time independent of gain, then subtracts the two times.
 
-### Ladder (coarse → fine)
+### Measurement
 
-| Stage | Period | Built? |
-|---|---|---|
-| 10 s triangle | ±5 s range, ~50–100 ms resolution | **Yes** |
-| 1 s triangle | refine to ~5–10 ms | **Yes** |
-| Residual check | verify applied offset | **Yes** |
-| 0.25 s triangle | ~1–3 ms | No |
-| Multi-minute stability hold | answers “is offset constant?” | No |
+1. Hold full-frame red/green cards to identify and frame both displays.
+2. Vary the projector while the second screen is constant, then reverse them.
+3. Reject saturated, noisy, tiny, overlapping, or ill-conditioned observations.
+4. Play deterministic low-cross-correlation codes on both synchronized players.
+5. Invert the optical mixing matrix and correlate each recovered source with its known code.
+6. Apply `screen arrival − projector arrival` as the slave offset.
+7. Repeat with an independent code section and reject residuals over 80 ms.
 
-Guards: stage-2 residual must agree with stage-1 within one period; leftover check after apply.
+Failure diagnostics name the failed quantity: clipping percentage, screen signal-to-noise, matrix condition, code correlation, or projector-spill ratio.
 
 ### Shipped flow
 
-1. Camera framing snapshot (confirm both screens in frame).
-2. Label screens — blink + colour cards (red projector, green second screen).
-3. Sync loop runs during measurement.
-4. Capture 10 s ramp → apply offset → capture 1 s ramp → check leftover.
+1. Camera framing snapshot with red projector and green second-screen cards.
+2. Label screens, erode their masks, and characterize cross-talk.
+3. Sync loop runs during coded measurement.
+4. Recover both optical sources, apply their relative delay, and check the residual.
 
 By-eye **sweeping bar** (`calibrate.ts`) remains as fallback (~one frame precision).
 

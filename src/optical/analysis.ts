@@ -1,5 +1,3 @@
-import { zscore } from './correlate.js';
-
 export const CODE_CHIPS = 127;
 export const CHIP_SECONDS = 1 / 6;
 
@@ -140,27 +138,43 @@ function bestFit(
   observed: readonly number[],
   reference: readonly number[],
   maxLagSamples: number,
-): { lag: number; r: number; gain: number; snr: number } {
-  const x = zscore(reference);
-  const y = zscore(observed);
+): { lag: number; r: number; secondR: number; gain: number; snr: number } {
   const minOffset = -maxLagSamples;
   const maxOffset = Math.max(minOffset, reference.length - observed.length + maxLagSamples);
   const correlationAt = (offset: number): number => {
-    let sum = 0;
+    let sumX = 0;
+    let sumY = 0;
+    let sumXX = 0;
+    let sumYY = 0;
+    let sumXY = 0;
     let count = 0;
-    for (let i = 0; i < y.length; i++) {
+    for (let i = 0; i < observed.length; i++) {
       const j = i + offset;
-      if (j < 0 || j >= x.length) continue;
-      sum += x[j]! * y[i]!;
+      if (j < 0 || j >= reference.length) continue;
+      const x = reference[j]!;
+      const y = observed[i]!;
+      sumX += x;
+      sumY += y;
+      sumXX += x * x;
+      sumYY += y * y;
+      sumXY += x * y;
       count++;
     }
-    return count >= Math.min(8, y.length) ? sum / count : -Infinity;
+    if (count < Math.max(30, Math.floor(observed.length * 0.8))) return -Infinity;
+    const covariance = sumXY - (sumX * sumY) / count;
+    const varianceX = sumXX - (sumX * sumX) / count;
+    const varianceY = sumYY - (sumY * sumY) / count;
+    return varianceX > 0 && varianceY > 0
+      ? covariance / Math.sqrt(varianceX * varianceY)
+      : -Infinity;
   };
 
   let bestOffset = minOffset;
   let bestR = -Infinity;
+  const candidates: Array<{ offset: number; r: number }> = [];
   for (let offset = minOffset; offset <= maxOffset; offset++) {
     const r = correlationAt(offset);
+    candidates.push({ offset, r });
     if (r > bestR) {
       bestR = r;
       bestOffset = offset;
@@ -177,21 +191,28 @@ function bestFit(
     }
   }
   const fit = fitAtOffset(reference, observed, refinedOffset);
-  return { lag: -refinedOffset, r: bestR, ...fit };
+  const secondR = candidates
+    .filter(({ offset }) => Math.abs(offset - bestOffset) > 5)
+    .reduce((best, candidate) => Math.max(best, candidate.r), -Infinity);
+  return { lag: -refinedOffset, r: bestR, secondR, ...fit };
 }
 
 function sourceColumn(
   observations: RegionPair,
   reference: readonly number[],
   maxLagSamples: number,
-): [number, number] {
+): { gains: [number, number]; r: number; snr: number } {
   const fits = observations.map((region) => bestFit(region, reference, maxLagSamples));
   const strongest = Math.abs(fits[0]!.gain) >= Math.abs(fits[1]!.gain) ? fits[0]! : fits[1]!;
   const offset = -strongest.lag;
-  return [
-    fitAtOffset(reference, observations[0], offset).gain,
-    fitAtOffset(reference, observations[1], offset).gain,
-  ];
+  return {
+    gains: [
+      fitAtOffset(reference, observations[0], offset).gain,
+      fitAtOffset(reference, observations[1], offset).gain,
+    ],
+    r: strongest.r,
+    snr: strongest.snr,
+  };
 }
 
 export function conditionNumber2x2(matrix: MixingMatrix): number {
@@ -209,11 +230,36 @@ export function estimateMixingMatrix(
   reference: readonly number[],
   maxLagSamples: number,
 ): { matrix: MixingMatrix; condition: number; spillRatio: number } {
+  const saturated = Math.max(
+    saturatedPercent(projectorOnly),
+    saturatedPercent(screenOnly),
+  );
+  if (saturated > 2) {
+    throw new OpticalSignalError(
+      'saturated',
+      `source characterization saturated in ${Math.round(saturated)}% of samples; ` +
+        'reduce projector brightness or change the camera angle.',
+    );
+  }
   const projector = sourceColumn(projectorOnly, reference, maxLagSamples);
   const screen = sourceColumn(screenOnly, reference, maxLagSamples);
+  if (projector.r < 0.45 || projector.snr < 3) {
+    throw new OpticalSignalError(
+      'weak-signal',
+      `projector characterization is ${projector.snr.toFixed(1)}× camera noise; ` +
+        'move the camera closer or dim the room.',
+    );
+  }
+  if (screen.r < 0.45 || screen.snr < 3) {
+    throw new OpticalSignalError(
+      'weak-signal',
+      `second-screen characterization is ${screen.snr.toFixed(1)}× camera noise; ` +
+        'move the camera closer or reduce projector spill.',
+    );
+  }
   const matrix: MixingMatrix = [
-    [projector[0], screen[0]],
-    [projector[1], screen[1]],
+    [projector.gains[0], screen.gains[0]],
+    [projector.gains[1], screen.gains[1]],
   ];
   const condition = conditionNumber2x2(matrix);
   if (!Number.isFinite(condition) || condition > 40) {
@@ -227,7 +273,8 @@ export function estimateMixingMatrix(
   return {
     matrix,
     condition,
-    spillRatio: Math.abs(projector[1]) / Math.max(1e-9, Math.abs(screen[1])),
+    spillRatio:
+      Math.abs(projector.gains[1]) / Math.max(1e-9, Math.abs(screen.gains[1])),
   };
 }
 
@@ -267,6 +314,12 @@ export function analyzeTimingCapture(
   screenReference: readonly number[],
   maxLagSamples: number,
 ): TimingAnalysis {
+  if (Math.min(observations[0].length, observations[1].length) < 180) {
+    throw new OpticalSignalError(
+      'ambiguous-correlation',
+      'camera capture too short for a reliable coded delay (need at least 6 seconds).',
+    );
+  }
   const saturated = saturatedPercent(observations);
   if (saturated > 2) {
     throw new OpticalSignalError(
@@ -287,10 +340,26 @@ export function analyzeTimingCapture(
   const recovered = recoverSources(matrix, observations);
   const projector = bestFit(recovered[0], projectorReference, maxLagSamples);
   const screen = bestFit(recovered[1], screenReference, maxLagSamples);
-  if (projector.r < 0.45) {
+  if (
+    projector.r < 0.45 ||
+    projector.r - projector.secondR < 0.08 ||
+    projector.snr < 3.8
+  ) {
+    throw new OpticalSignalError(
+      projector.snr < 3.8 ? 'weak-signal' : 'ambiguous-correlation',
+      projector.snr < 3.8
+        ? `projector signal is ${projector.snr.toFixed(1)}× camera noise; ` +
+          'reduce room light or move the camera closer.'
+        : `projector code correlation is weak or ambiguous ` +
+          `(best ${projector.r.toFixed(2)}, next ${projector.secondR.toFixed(2)}); ` +
+          'keep both screens in frame.',
+    );
+  }
+  if (screen.r - screen.secondR < 0.08) {
     throw new OpticalSignalError(
       'ambiguous-correlation',
-      `projector code correlation is only ${projector.r.toFixed(2)}; keep both screens in frame.`,
+      `second-screen code correlation is ambiguous ` +
+        `(best ${screen.r.toFixed(2)}, next ${screen.secondR.toFixed(2)}).`,
     );
   }
   // Leave a small margin around the nominal 4× gate for interpolation error

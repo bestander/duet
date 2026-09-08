@@ -1,6 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { erodeMask, maskArea } from '../src/optical/image.js';
+import {
+  erodeMask,
+  maskArea,
+  saturatedMaskedFraction,
+} from '../src/optical/image.js';
 
 describe('optical mask erosion', () => {
   it('removes a border while preserving the screen interior', () => {
@@ -19,5 +23,14 @@ describe('optical mask erosion', () => {
     const mask = new Uint8Array(25).fill(1);
     erodeMask(mask, 5, 5, 1);
     assert.equal(maskArea(mask), 25);
+  });
+
+  it('detects localized clipping inside a screen mask', () => {
+    const mask = new Uint8Array([1, 1, 1, 1]);
+    const frames = [
+      new Uint8Array([0, 100, 120, 255]),
+      new Uint8Array([1, 110, 130, 254]),
+    ];
+    assert.equal(saturatedMaskedFraction(frames, mask), 0.5);
   });
 });
