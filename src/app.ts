@@ -399,6 +399,7 @@ async function playbackScreen(pb: BothPlayback, title: string, subtitle: string)
 
   for (;;) {
     const s = session.summary;
+    if (s) paused = s.paused;
     const cols = width();
     const pos = scrub ? scrub.target : (s?.masterPos ?? 0);
 

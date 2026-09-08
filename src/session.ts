@@ -15,6 +15,23 @@ interface PlayerSample {
   rtt: number;
 }
 
+export type MasterTransportAction =
+  | 'none'
+  | 'pause-slave'
+  | 'resume-slave'
+  | 'stop-candidate';
+
+export function masterTransportAction(
+  intendedPlaying: boolean,
+  externallyPaused: boolean,
+  master: Pick<PlayerSample, 'ready' | 'playing'> | null,
+): MasterTransportAction {
+  if (!intendedPlaying || !master) return 'none';
+  if (!master.ready) return 'stop-candidate';
+  if (!master.playing) return externallyPaused ? 'none' : 'pause-slave';
+  return externallyPaused ? 'resume-slave' : 'none';
+}
+
 export interface SessionOptions {
   master: Player;
   slave: Player;
@@ -66,6 +83,8 @@ export class Session {
   private lastSummary?: TickSummary;
   /** What we last asked for, so an external stop is distinguishable from our own pause. */
   private intendedPlaying = false;
+  /** Kodi was paused outside duet; keep the session alive and mirror its transport. */
+  private masterExternallyPaused = false;
   private masterIdleSince = 0;
   private endReason?: string;
   /** Raw master position tracking, for detecting a frozen picture. */
@@ -186,6 +205,7 @@ export class Session {
     tick: number,
   ): Promise<void> {
     if (!this.intendedPlaying || this.o.mirrorStalls === false) return;
+    if (m && !m.playing) return;
 
     if (stalled) {
       this.unparkAt = undefined; // a fresh stall cancels any pending resume
@@ -220,12 +240,14 @@ export class Session {
 
   async pauseBoth(): Promise<void> {
     this.intendedPlaying = false;
+    this.masterExternallyPaused = false;
     this.holdUntil = now() + 1;
     await Promise.allSettled([this.o.master.pause(), this.o.slave.pause()]);
   }
 
   async playBoth(): Promise<void> {
     this.intendedPlaying = true;
+    this.masterExternallyPaused = false;
     this.masterIdleSince = 0;
     this.slaveParked = false;
     this.unparkAt = undefined;
@@ -280,20 +302,45 @@ export class Session {
         }
       }
       if (m?.duration && m.duration > 0) this.duration = m.duration;
+
+      const transport = masterTransportAction(
+        this.intendedPlaying,
+        this.masterExternallyPaused,
+        m,
+      );
+      if (transport === 'pause-slave') {
+        this.masterExternallyPaused = true;
+        this.slaveParked = false;
+        this.unparkAt = undefined;
+        await this.o.slave.pause().catch(() => {});
+      } else if (transport === 'resume-slave') {
+        this.masterExternallyPaused = false;
+        if (Number.isFinite(m?.pos)) {
+          await this.o.slave.seek(m!.pos + this.offset).catch(() => {});
+        }
+        await this.o.slave.play().catch(() => {});
+        this.masterEst.reset();
+        this.slaveEst.reset();
+        this.controller.reset();
+        this.lastMasterPos = m?.pos;
+        this.lastMasterMoveAt = tick;
+        this.holdUntil = now() + 1.5;
+      }
+
       const stall = this.assessMaster(m, tick);
       await this.mirrorStall(stall.stalled, m, s, tick);
 
       // End of media, or someone stopped playback on the device. Without this
       // the master's position resets to 0 while the slave plays on, and the
       // controller faithfully reports a growing multi-second "error".
-      if (this.intendedPlaying && m && !m.playing) {
+      if (transport === 'stop-candidate') {
         if (this.masterIdleSince === 0) this.masterIdleSince = tick;
         else if (tick - this.masterIdleSince > 2) {
           this.endReason = 'master stopped (end of media, or stopped on the device)';
           this.running = false;
           break;
         }
-      } else if (m?.playing) {
+      } else {
         this.masterIdleSince = 0;
       }
 
@@ -301,7 +348,9 @@ export class Session {
       const sf = this.slaveEst.fit();
       let action: Action = { type: 'none', reason: 'warming up' };
 
-      if (this.slaveParked) {
+      if (this.masterExternallyPaused) {
+        action = { type: 'none', reason: 'paused on Kodi' };
+      } else if (this.slaveParked) {
         action = { type: 'none', reason: `master stalled -- ${stall.reason}` };
       } else if (mf && sf && m && s) {
         if (now() < this.holdUntil) {
