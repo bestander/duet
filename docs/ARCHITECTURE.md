@@ -150,9 +150,18 @@ Failure diagnostics name the failed quantity: clipping percentage, screen signal
 3. Sync loop runs during coded measurement.
 4. Recover both optical sources, apply their relative delay, and check the residual.
 5. Seek both players to a source-specific timer segment while retaining the offset.
-6. Capture three camera samples and require the user to confirm matching burned-in timestamps and frame numbers before saving.
+6. Ask the user to start a phone recording with both displays visible.
+7. Play six seconds of moving timer followed by a four-second encoded `FREEZE` hold.
+8. Capture running, transition, and hold camera samples, then require the user to confirm from the phone video that both displays entered `FREEZE` in the same frame.
 
-The timer is an independent human check for false correlation peaks or changed buffering. At 24000/1001 fps it resolves relative screen timing to about 41.7 ms; it does not measure absolute display latency because camera delay is unknown.
+The freeze boundary is part of both source clips on the 24000/1001 frame grid.
+Duet does not send pause commands at that boundary; Kodi JSON-RPC and mpv IPC
+pause commands run only after capture, so their different delivery latencies
+cannot affect the marker. The phone recording is an independent human check for
+false correlation peaks or changed buffering. Matching final hold values alone
+is not evidence of synchronization because both devices eventually reach that
+frame. The check does not measure absolute display latency because camera
+latency is unknown.
 
 By-eye **sweeping bar** (`calibrate.ts`) remains as fallback (~one frame precision).
 
