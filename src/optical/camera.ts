@@ -1,5 +1,5 @@
 import { spawn, execFile } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { configDir } from '../config.js';
@@ -17,6 +17,77 @@ export const CAPTURE_FPS = 30;
 
 export function cameraPreviewPath(): string {
   return join(configDir(), 'camera-preview.jpg');
+}
+
+export function contactSheetPath(): string {
+  return join(configDir(), 'timer-validation-contact-sheet.png');
+}
+
+export function composeGrayContactSheet(
+  frames: readonly Uint8Array[],
+  width: number,
+  height: number,
+): { width: number; height: number; pixels: Uint8Array } {
+  if (frames.length !== 3) throw new Error('timer contact sheet needs exactly 3 frames');
+  const frameSize = width * height;
+  if (frames.some((frame) => frame.length !== frameSize)) {
+    throw new Error('timer contact-sheet frame size mismatch');
+  }
+  const sheetWidth = width * frames.length;
+  const pixels = new Uint8Array(sheetWidth * height);
+  for (let y = 0; y < height; y++) {
+    for (let frame = 0; frame < frames.length; frame++) {
+      const source = frames[frame]!.subarray(y * width, (y + 1) * width);
+      pixels.set(source, y * sheetWidth + frame * width);
+    }
+  }
+  return { width: sheetWidth, height, pixels };
+}
+
+export async function writeGrayContactSheet(
+  frames: readonly Uint8Array[],
+  width = FRAME_W,
+  height = FRAME_H,
+  destination = contactSheetPath(),
+): Promise<string> {
+  const sheet = composeGrayContactSheet(frames, width, height);
+  mkdirSync(dirname(destination), { recursive: true });
+  const ppm = destination.replace(/\.png$/i, '.pgm');
+  writeFileSync(
+    ppm,
+    Buffer.concat([
+      Buffer.from(`P5\n${sheet.width} ${sheet.height}\n255\n`),
+      Buffer.from(sheet.pixels),
+    ]),
+  );
+  try {
+    await exec('ffmpeg', [
+      '-y', '-hide_banner', '-loglevel', 'error',
+      '-i', ppm,
+      destination,
+    ], { timeout: 15_000 });
+  } catch {
+    return ppm;
+  }
+  return existsSync(destination) ? destination : ppm;
+}
+
+export async function captureCameraContactSheet(
+  cameraIndex: number,
+  onStarted: () => void,
+): Promise<string> {
+  const frames = await captureGray(
+    cameraIndex,
+    3,
+    undefined,
+    undefined,
+    onStarted,
+  );
+  const last = frames.length - 1;
+  const selected = [0.25, 0.5, 0.75].map(
+    (fraction) => frames[Math.round(last * fraction)]!,
+  );
+  return writeGrayContactSheet(selected);
 }
 
 export async function captureCameraSnapshot(cameraIndex: number, dest?: string): Promise<string> {
