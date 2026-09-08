@@ -4,7 +4,7 @@ import {
   erodeMask,
   largestBrightBlob,
   maskArea,
-  positiveDifference,
+  periodicAmplitude,
   saturatedMaskedFraction,
 } from '../src/optical/image.js';
 
@@ -36,48 +36,47 @@ describe('optical mask erosion', () => {
     assert.equal(saturatedMaskedFraction(frames, mask), 0.5);
   });
 
-  it('removes a static bright window before finding the lit screen', () => {
+  it('excludes projector spill at the segmentation threshold', () => {
     const width = 20;
     const height = 10;
-    const dark = new Uint8Array(width * height).fill(20);
-    const lit = new Uint8Array(dark);
+    const amplitude = new Uint8Array(width * height);
 
     for (let y = 0; y < height; y++) {
-      for (let x = 0; x <= 8; x++) {
-        dark[y * width + x] = 220;
-        lit[y * width + x] = 220;
-      }
+      for (let x = 5; x < width; x++) amplitude[y * width + x] = 60;
     }
     for (let y = 2; y <= 7; y++) {
-      for (let x = 12; x <= 18; x++) lit[y * width + x] = 180;
+      for (let x = 12; x <= 18; x++) amplitude[y * width + x] = 160;
     }
 
-    const blob = largestBrightBlob(
-      positiveDifference(lit, dark),
-      width,
-      height,
-    );
+    const blob = largestBrightBlob(amplitude, width, height);
     assert.deepEqual(
       { x0: blob.x0, y0: blob.y0, x1: blob.x1, y1: blob.y1 },
       { x0: 12, y0: 2, x1: 18, y1: 7 },
     );
   });
 
-  it('excludes projector spill at the segmentation threshold', () => {
+  it('isolates repeated 4 Hz blinking from a single brightness transition', () => {
     const width = 20;
     const height = 10;
-    const baseline = new Uint8Array(width * height).fill(20);
-    const lit = new Uint8Array(baseline);
-
-    for (let y = 0; y < height; y++) {
-      for (let x = 5; x < width; x++) lit[y * width + x] = 80;
-    }
-    for (let y = 2; y <= 7; y++) {
-      for (let x = 12; x <= 18; x++) lit[y * width + x] = 180;
+    const frames: Uint8Array[] = [];
+    for (let frame = 0; frame < 60; frame++) {
+      const image = new Uint8Array(width * height).fill(20);
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x <= 8; x++) {
+          image[y * width + x] = frame < 30 ? 20 : 180;
+        }
+      }
+      const strobeOn = Math.floor(frame / 3.75) % 2 === 0;
+      for (let y = 2; y <= 7; y++) {
+        for (let x = 12; x <= 18; x++) {
+          image[y * width + x] = strobeOn ? 220 : 20;
+        }
+      }
+      frames.push(image);
     }
 
     const blob = largestBrightBlob(
-      positiveDifference(lit, baseline),
+      periodicAmplitude(frames, 30, 4),
       width,
       height,
     );

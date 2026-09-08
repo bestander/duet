@@ -26,18 +26,45 @@ export function averageFrames(frames: readonly Uint8Array[]): Uint8Array {
   return out;
 }
 
-/** Keep only light added since the all-black baseline. */
-export function positiveDifference(
-  lit: Uint8Array,
-  baseline: Uint8Array,
-  noiseFloor = 4,
+/** Per-pixel Fourier amplitude at the expected strobe frequency. */
+export function periodicAmplitude(
+  frames: readonly Uint8Array[],
+  fps: number,
+  frequencyHz: number,
 ): Uint8Array {
-  if (lit.length !== baseline.length) throw new Error('frame size mismatch');
-  const out = new Uint8Array(lit.length);
-  for (let i = 0; i < lit.length; i++) {
-    out[i] = Math.max(0, lit[i]! - baseline[i]! - noiseFloor);
+  if (frames.length === 0) throw new Error('no frames for periodic amplitude');
+  const length = frames[0]!.length;
+  if (frames.some((frame) => frame.length !== length)) {
+    throw new Error('frame size mismatch');
   }
-  return out;
+  if (!(fps > 0) || !(frequencyHz > 0)) {
+    throw new Error('fps and frequency must be positive');
+  }
+  const cos = new Float64Array(frames.length);
+  const sin = new Float64Array(frames.length);
+  for (let frame = 0; frame < frames.length; frame++) {
+    const phase = 2 * Math.PI * frequencyHz * frame / fps;
+    cos[frame] = Math.cos(phase);
+    sin[frame] = Math.sin(phase);
+  }
+  const amplitude = new Uint8Array(length);
+  for (let i = 0; i < length; i++) {
+    let mean = 0;
+    for (const frame of frames) mean += frame[i]!;
+    mean /= frames.length;
+    let re = 0;
+    let im = 0;
+    for (let frame = 0; frame < frames.length; frame++) {
+      const centered = frames[frame]![i]! - mean;
+      re += centered * cos[frame]!;
+      im += centered * sin[frame]!;
+    }
+    amplitude[i] = Math.min(
+      255,
+      Math.round(2 * Math.hypot(re, im) / frames.length),
+    );
+  }
+  return amplitude;
 }
 
 function otsu(gray: Uint8Array): number {

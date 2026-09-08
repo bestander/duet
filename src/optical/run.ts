@@ -15,7 +15,7 @@ import {
   largestBrightBlob,
   maskArea,
   meanMasked,
-  positiveDifference,
+  periodicAmplitude,
   saturatedMaskedFraction,
   type Blob,
 } from './image.js';
@@ -58,7 +58,12 @@ async function showStill(
   await sleep(0.9);
 }
 
-async function blinkThenHold(pb: BothPlayback, who: 'master' | 'slave'): Promise<void> {
+async function captureBlinkThenHold(
+  pb: BothPlayback,
+  who: 'master' | 'slave',
+  cameraIndex: number,
+  onTick: (elapsed: number, total: number) => void,
+): Promise<Blob> {
   const on = who === 'master' ? pb.kodi : pb.mpv;
   const off = who === 'master' ? pb.mpv : pb.kodi;
   const flash = who === 'master'
@@ -71,9 +76,29 @@ async function blinkThenHold(pb: BothPlayback, who: 'master' | 'slave'): Promise
   await off.seek(midpoint(OPTICAL_TIMELINE.black));
   await off.pause();
   await on.seek(flash.start);
-  await on.play();
-  await on.osd(who === 'master' ? 'PROJECTOR — blinking' : 'SECOND SCREEN — blinking', 3500);
-  await sleep(Math.max(0.8, flash.end - flash.start - 0.2));
+  await on.pause();
+  await sleep(0.8);
+  const seconds = Math.max(3.5, flash.end - flash.start + 1);
+  let play: Promise<void> | undefined;
+  let playError: unknown;
+  let frames: Uint8Array[];
+  try {
+    frames = await captureGray(
+      cameraIndex,
+      seconds,
+      onTick,
+      undefined,
+      () => {
+        play = Promise.resolve()
+          .then(() => on.play())
+          .catch((error: unknown) => { playError = error; });
+      },
+    );
+  } finally {
+    await play;
+    await on.pause();
+  }
+  if (playError) throw playError;
   await on.seek(midpoint(card));
   await on.pause();
   await on.osd(
@@ -83,6 +108,11 @@ async function blinkThenHold(pb: BothPlayback, who: 'master' | 'slave'): Promise
     8000,
   );
   await sleep(0.5);
+  return largestBrightBlob(
+    periodicAmplitude(frames, CAPTURE_FPS, 4),
+    FRAME_W,
+    FRAME_H,
+  );
 }
 
 async function holdLabelCards(pb: BothPlayback): Promise<void> {
@@ -258,59 +288,41 @@ export async function measureOptical(
   let projectorBlob: Blob;
   let screenBlob: Blob;
   for (;;) {
-    report({ phase: 'label-master', detail: 'capturing dark room baseline' });
-    await showStill(
-      pb,
-      midpoint(OPTICAL_TIMELINE.black),
-      midpoint(OPTICAL_TIMELINE.black),
-    );
-    const baselineFrames = dropWarmup(
-      await captureGray(cameraIndex, 1.5, tick('label-master')),
-      0.4,
-    );
-    const baselineStill = averageFrames(baselineFrames);
-
     report({ phase: 'label-master', detail: 'projector blinking, then red card' });
-    await blinkThenHold(pb, 'master');
-    const projectorFrames = dropWarmup(
-      await captureGray(cameraIndex, 3, tick('label-master')),
-      0.4,
-    );
-    const projectorStill = averageFrames(projectorFrames);
-    projectorBlob = largestBrightBlob(
-      positiveDifference(projectorStill, baselineStill),
-      FRAME_W,
-      FRAME_H,
+    projectorBlob = await captureBlinkThenHold(
+      pb,
+      'master',
+      cameraIndex,
+      tick('label-master'),
     );
 
     report({ phase: 'label-slave', detail: 'second screen blinking, then green card' });
-    await blinkThenHold(pb, 'slave');
-    const screenFrames = dropWarmup(
-      await captureGray(cameraIndex, 3, tick('label-slave')),
-      0.4,
+    screenBlob = await captureBlinkThenHold(
+      pb,
+      'slave',
+      cameraIndex,
+      tick('label-slave'),
     );
-    const screenStill = averageFrames(screenFrames);
-    screenBlob = largestBrightBlob(
-      positiveDifference(screenStill, baselineStill),
-      FRAME_W,
-      FRAME_H,
+    await holdLabelCards(pb);
+    report({ phase: 'label-slave', detail: 'building region preview' });
+    const labelStill = averageFrames(
+      await captureGray(cameraIndex, 1, tick('label-slave')),
     );
 
     if (overlapFraction(projectorBlob.mask, screenBlob.mask) > 0.5) {
       throw new Error(
-        'camera selected the same changing region twice — keep both displays fully in frame ' +
-          'and move blinking lights or changing reflections out of view.',
+        'the red and green card regions overlap — reduce colored reflections or move the ' +
+          'displays farther apart in the camera frame.',
       );
     }
 
     const preview = await writeLabelPreview(
-      projectorStill,
-      screenStill,
+      labelStill,
+      labelStill,
       projectorBlob,
       screenBlob,
       slaveName,
     );
-    await holdLabelCards(pb);
     if (!options.confirm) break;
     const verdict = await options.confirm(preview);
     if (verdict === 'ok') break;
