@@ -33,6 +33,7 @@ const FPS_NUMBER = 24000 / 1001;
 
 export const PROJECTOR_LUMA = { low: 51, high: 153 } as const;
 export const SCREEN_LUMA = { low: 51, high: 217 } as const;
+export const VALIDATION_RUNNING_SECONDS = 6;
 
 export const OPTICAL_TIMELINE = {
   black: { start: 0, end: 2 },
@@ -49,8 +50,8 @@ export const OPTICAL_TIMELINE = {
 
 export function opticalClipPaths(): { projector: string; screen: string } {
   return {
-    projector: resolveDataPath('optical-projector-v7.mkv'),
-    screen: resolveDataPath('optical-screen-v7.mkv'),
+    projector: resolveDataPath('optical-projector-v8.mkv'),
+    screen: resolveDataPath('optical-screen-v8.mkv'),
   };
 }
 
@@ -175,7 +176,8 @@ export function partialClipPath(outputPath: string): string {
 export function validationFrameTiming(
   localFrame: number,
 ): { frameNumber: number; seconds: number } {
-  const frame = Math.max(0, Math.floor(localFrame));
+  const requested = Math.max(0, Math.floor(localFrame));
+  const frame = Math.min(requested, validationFreezeLocalFrame());
   const introFrames = Math.round(
     OPTICAL_TIMELINE.characterizeProjector.start * FPS_NUMBER,
   );
@@ -187,9 +189,14 @@ export function validationFrameTiming(
   return { frameNumber, seconds: frameNumber / FPS_NUMBER };
 }
 
+export function validationFreezeLocalFrame(): number {
+  return Math.round(VALIDATION_RUNNING_SECONDS * FPS_NUMBER);
+}
+
 export function validationFrame(role: OpticalRole, localFrame: number): Uint8Array {
   const { frameNumber, seconds } = validationFrameTiming(localFrame);
-  return renderTimerFrame(role, seconds, frameNumber);
+  const state = localFrame >= validationFreezeLocalFrame() ? 'freeze' : 'running';
+  return renderTimerFrame(role, seconds, frameNumber, state);
 }
 
 function signalRaw(role: OpticalRole): Buffer {

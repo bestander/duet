@@ -4,18 +4,20 @@ import {
   OPTICAL_TIMELINE,
   PROJECTOR_LUMA,
   SCREEN_LUMA,
+  VALIDATION_RUNNING_SECONDS,
   opticalClipPaths,
   partialClipPath,
   signalLumaAt,
   validationFrame,
+  validationFreezeLocalFrame,
   validationFrameTiming,
 } from '../src/optical/clip.js';
 
 describe('coded optical clips', () => {
-  it('uses stable distinct v7 paths', () => {
+  it('uses stable distinct v8 paths', () => {
     const paths = opticalClipPaths();
-    assert.match(paths.projector, /optical-projector-v7\.mkv$/);
-    assert.match(paths.screen, /optical-screen-v7\.mkv$/);
+    assert.match(paths.projector, /optical-projector-v8\.mkv$/);
+    assert.match(paths.screen, /optical-screen-v8\.mkv$/);
     assert.notEqual(paths.projector, paths.screen);
   });
 
@@ -71,5 +73,24 @@ describe('coded optical clips', () => {
       frameNumber: 1703,
       seconds: 1703 / (24000 / 1001),
     });
+  });
+
+  it('runs for six seconds then repeats one encoded freeze frame', () => {
+    assert.equal(VALIDATION_RUNNING_SECONDS, 6);
+    const boundary = validationFreezeLocalFrame();
+    assert.equal(boundary, Math.round(6 * (24000 / 1001)));
+
+    assert.notDeepEqual(
+      validationFrame('projector', boundary - 1),
+      validationFrame('projector', boundary),
+    );
+    assert.deepEqual(
+      validationFrame('projector', boundary),
+      validationFrame('projector', boundary + 80),
+    );
+    assert.deepEqual(
+      validationFrameTiming(boundary),
+      validationFrameTiming(boundary + 80),
+    );
   });
 });
