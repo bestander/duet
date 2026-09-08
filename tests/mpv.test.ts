@@ -2,24 +2,21 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   displayArgs,
-  shouldReassertFullscreen,
+  fullscreenTransition,
 } from '../src/players/mpv.js';
 
 describe('mpv fullscreen startup', () => {
-  it('reasserts fullscreen unless playback is explicitly windowed', () => {
-    assert.equal(shouldReassertFullscreen(undefined), true);
-    assert.equal(shouldReassertFullscreen(true), true);
-    assert.equal(shouldReassertFullscreen(false), false);
+  it('performs a real fullscreen toggle unless playback is explicitly windowed', () => {
+    assert.deepEqual(fullscreenTransition(undefined), [false, true]);
+    assert.deepEqual(fullscreenTransition(true), [false, true]);
+    assert.deepEqual(fullscreenTransition(false), []);
   });
 
-  it('uses whole-display macOS geometry for fullscreen AirPlay output', () => {
+  it('places the window on AirPlay before toggling fullscreen', () => {
     assert.deepEqual(displayArgs({ screen: 1, fullscreen: true }), [
       '--screen=1',
-      '--fullscreen=yes',
       '--fs-screen=1',
       '--macos-geometry-calculation=whole',
-      '--window-maximized=yes',
-      '--border=no',
     ]);
     assert.deepEqual(displayArgs({ screen: 1, fullscreen: false }), [
       '--screen=1',

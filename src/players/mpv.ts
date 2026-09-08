@@ -27,8 +27,10 @@ export interface MpvOptions {
   scaleHeight?: number;
 }
 
-export function shouldReassertFullscreen(fullscreen: boolean | undefined): boolean {
-  return fullscreen !== false;
+export function fullscreenTransition(
+  fullscreen: boolean | undefined,
+): readonly boolean[] {
+  return fullscreen === false ? [] : [false, true];
 }
 
 export function displayArgs(
@@ -37,10 +39,8 @@ export function displayArgs(
   const args: string[] = [];
   if (options.screen !== undefined) args.push(`--screen=${options.screen}`);
   if (options.fullscreen !== false) {
-    args.push('--fullscreen=yes');
     if (options.screen !== undefined) args.push(`--fs-screen=${options.screen}`);
     args.push('--macos-geometry-calculation=whole');
-    args.push('--window-maximized=yes', '--border=no');
   }
   return args;
 }
@@ -117,8 +117,9 @@ export class MpvPlayer implements Player {
     });
 
     await this.connectSocket();
-    if (shouldReassertFullscreen(o.fullscreen)) {
-      await this.setFullscreen(true);
+    for (const fullscreen of fullscreenTransition(o.fullscreen)) {
+      await this.setFullscreen(fullscreen);
+      if (!fullscreen) await sleep(0.15);
     }
   }
 
@@ -196,9 +197,6 @@ export class MpvPlayer implements Player {
 
   /** Re-assert fullscreen on the configured display (macOS sometimes opens windowed). */
   async setFullscreen(on = true): Promise<void> {
-    if (on) {
-      await this.set_('window-maximized', true).catch(() => {});
-    }
     if (this.opts.screen !== undefined) {
       await this.set_('fs-screen', this.opts.screen).catch(() => {});
     }
