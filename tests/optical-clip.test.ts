@@ -12,10 +12,10 @@ import {
 } from '../src/optical/clip.js';
 
 describe('coded optical clips', () => {
-  it('uses stable distinct v6 paths', () => {
+  it('uses stable distinct v7 paths', () => {
     const paths = opticalClipPaths();
-    assert.match(paths.projector, /optical-projector-v6\.mkv$/);
-    assert.match(paths.screen, /optical-screen-v6\.mkv$/);
+    assert.match(paths.projector, /optical-projector-v7\.mkv$/);
+    assert.match(paths.screen, /optical-screen-v7\.mkv$/);
     assert.notEqual(paths.projector, paths.screen);
   });
 

@@ -49,8 +49,8 @@ export const OPTICAL_TIMELINE = {
 
 export function opticalClipPaths(): { projector: string; screen: string } {
   return {
-    projector: resolveDataPath('optical-projector-v6.mkv'),
-    screen: resolveDataPath('optical-screen-v6.mkv'),
+    projector: resolveDataPath('optical-projector-v7.mkv'),
+    screen: resolveDataPath('optical-screen-v7.mkv'),
   };
 }
 
