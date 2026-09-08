@@ -27,6 +27,10 @@ export interface MpvOptions {
   scaleHeight?: number;
 }
 
+export function shouldReassertFullscreen(fullscreen: boolean | undefined): boolean {
+  return fullscreen !== false;
+}
+
 /**
  * The slave player.
  *
@@ -80,9 +84,10 @@ export class MpvPlayer implements Player {
       args.push(`--vf=scale=-2:${o.scaleHeight}:force_original_aspect_ratio=decrease`);
     }
     if (o.extraArgs) args.push(...o.extraArgs);
+    if (o.screen !== undefined) args.push(`--screen=${o.screen}`);
     if (o.fullscreen !== false) {
       args.push('--fullscreen=yes');
-      if (o.screen !== undefined) args.push(`--fs-screen=${o.screen}`, `--screen=${o.screen}`);
+      if (o.screen !== undefined) args.push(`--fs-screen=${o.screen}`);
     }
     args.push('--', o.source);
 
@@ -102,6 +107,9 @@ export class MpvPlayer implements Player {
     });
 
     await this.connectSocket();
+    if (shouldReassertFullscreen(o.fullscreen)) {
+      await this.setFullscreen(true);
+    }
   }
 
   private async connectSocket(): Promise<void> {
