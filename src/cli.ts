@@ -19,7 +19,7 @@ import { runApp } from './app.js';
 import { installSignalHandlers, shutdown, isShuttingDown } from './shutdown.js';
 import * as cfgStore from './config.js';
 import { haveFfmpeg } from './calibrate.js';
-import { ensureOpticalClip } from './optical/clip.js';
+import { ensureOpticalClips } from './optical/clip.js';
 import { listCameras, resolveCamera } from './optical/camera.js';
 import { confirmCameraFraming } from './optical/framing.js';
 import { measureOptical } from './optical/run.js';
@@ -417,9 +417,11 @@ async function optical(args: Args): Promise<void> {
   console.log(`Slave display: ${displayName}`);
   console.log('First you will get a camera snapshot to frame both screens, then calibration runs.\n');
 
-  const clip = await ensureOpticalClip((m) => console.log(m));
+  const clips = await ensureOpticalClips((m) => console.log(m));
   const pb = await startPlayback({
-    file: clip,
+    file: clips.projector,
+    projectorFile: clips.projector,
+    screenFile: clips.screen,
     mode: 'both',
     kodiHost: h!,
     kodiPort: p ? Number(p) : num(args['kodi-port'], c.kodiPort ?? 8080),
@@ -432,7 +434,7 @@ async function optical(args: Args): Promise<void> {
   });
 
   try {
-    const framed = await confirmCameraFraming(pb, cam.index, displayName, async (imagePath) => {
+    const framed = await confirmCameraFraming(pb, cam.index, async (imagePath) => {
       spawn('open', ['-g', imagePath], { stdio: 'ignore' }).on('error', () => {});
       console.log(`\n  preview ${imagePath}`);
       const readline = await import('node:readline/promises');
@@ -475,8 +477,8 @@ async function optical(args: Args): Promise<void> {
     c.offsets[displayName] = Math.round(r.offsetMs);
     cfgStore.save(c);
     console.log(`\nsaved ${displayName}: ${r.offsetMs >= 0 ? '+' : ''}${Math.round(r.offsetMs)} ms`);
-    console.log(`  10s ${r.stage10Ms.toFixed(0)}ms  1s residual ${r.residual1Ms.toFixed(0)}ms  leftover ${r.checkMs.toFixed(0)}ms`);
-    console.log(`  r=${r.r10.toFixed(2)}/${r.r1.toFixed(2)}  ${r.logPath}`);
+    console.log(`  residual ${r.residualMs >= 0 ? '+' : ''}${r.residualMs}ms  spill ${r.spillRatio.toFixed(1)}x  condition ${r.condition.toFixed(1)}`);
+    console.log(`  code r=${r.projectorR.toFixed(2)}/${r.screenR.toFixed(2)}  ${r.logPath}`);
   } finally {
     await pb.cleanup();
   }

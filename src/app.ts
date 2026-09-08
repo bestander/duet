@@ -9,7 +9,7 @@ import {
 import { listDisplays, type Display } from './displays.js';
 import { browse, resolve as resolveSvc, probePort, scanSubnet, SIGNATURE_PORTS, type Host } from './discover.js';
 import { ensureCalibrationClip, haveFfmpeg, SWEEP_SECONDS } from './calibrate.js';
-import { ensureOpticalClip } from './optical/clip.js';
+import { ensureOpticalClips } from './optical/clip.js';
 import { listCameras, resolveCamera } from './optical/camera.js';
 import { confirmCameraFraming } from './optical/framing.js';
 import { measureOptical, OpticalCancelled } from './optical/run.js';
@@ -783,36 +783,39 @@ async function syncByCamera(
     `  Second screen ${display.name}`,
     `  Camera        ${cam.name}`,
     '',
-    'First you will get a camera snapshot so you can confirm both screens',
-    'are fully visible. After that, calibration runs automatically.',
+    'First you will get a camera snapshot of the red projector card and the',
+    'green second-screen card so you can confirm both are fully visible.',
     '',
     'Place the screens side by side at the same height. Dim lights.',
     'Turn off projector dynamic contrast / eco / interpolation.',
   ], 'press any key to start');
 
   const prog = new StepProgress('Sync playback devices', [
-    { id: 'clip', label: 'Optical clip' },
+    { id: 'clip', label: 'Coded optical clips' },
     { id: 'players', label: 'Open on both screens' },
     { id: 'camera', label: 'Frame both screens' },
     { id: 'label-master', label: 'Label projector' },
     { id: 'label-slave', label: 'Label second screen' },
-    { id: 'lock-1', label: 'Lock clocks · 10s ramp' },
-    { id: 'cap-1', label: 'Watch 10s ramp' },
-    { id: 'lock-2', label: 'Lock clocks · 1s ramp' },
-    { id: 'cap-2', label: 'Watch 1s ramp' },
-    { id: 'check', label: 'Check leftover' },
+    { id: 'characterize-projector', label: 'Measure projector spill' },
+    { id: 'characterize-screen', label: 'Measure screen signal' },
+    { id: 'lock', label: 'Lock playback clocks' },
+    { id: 'measure', label: 'Measure coded delay' },
+    { id: 'apply', label: 'Apply offset' },
+    { id: 'check', label: 'Verify residual' },
   ]);
   prog.start();
   prog.go('clip', 'checking');
 
   let pb: BothPlayback | undefined;
   try {
-    const clip = await ensureOpticalClip((m) => prog.detail('clip', m));
+    const clips = await ensureOpticalClips((m) => prog.detail('clip', m));
     prog.done('clip', 'ready');
     prog.go('players', 'starting');
 
     pb = await startPlayback({
-      file: clip,
+      file: clips.projector,
+      projectorFile: clips.projector,
+      screenFile: clips.screen,
       mode: 'both',
       kodiHost: host,
       kodiPort: c.kodiPort,
@@ -826,7 +829,7 @@ async function syncByCamera(
     prog.done('players', 'loaded, paused');
 
     prog.go('camera', 'take a snapshot');
-    const framed = await confirmCameraFraming(pb, cam.index, display.name, async (imagePath) => {
+    const framed = await confirmCameraFraming(pb, cam.index, async (imagePath) => {
       prog.stop();
       spawn('open', ['-g', imagePath], { stdio: 'ignore' }).on('error', () => {});
       const choice = await select(
@@ -836,7 +839,7 @@ async function syncByCamera(
           { label: 'Take another snapshot', value: 'refresh' as const },
           { label: 'Cancel', value: 'cancel' as const },
         ],
-        { footer: 'side by side · same height · dim lights · Preview shows the camera view' },
+        { footer: 'side by side · same height · dim lights · Preview: RED projector + GREEN second screen' },
       );
       prog.start();
       if (choice === 'ok') prog.go('camera', 'confirmed');
@@ -870,11 +873,11 @@ async function syncByCamera(
         if (choice === null || choice === 'abort') return 'abort';
         prog.start();
         if (choice === 'retry') prog.go('label-master', 'retrying');
-        else prog.go('lock-1', 'waiting for clocks');
+        else prog.go('characterize-projector', 'measuring projector spill');
         return choice;
       },
     });
-    prog.done('check', `leftover ${r.checkMs.toFixed(0)}ms`);
+    prog.done('check', `residual ${r.residualMs >= 0 ? '+' : ''}${r.residualMs}ms`);
     prog.stop();
     await pb.cleanup();
     pb = undefined;
@@ -883,8 +886,8 @@ async function syncByCamera(
     await pause('Saved', [
       `  ${display.name}: ${green(`${r.offsetMs >= 0 ? '+' : ''}${Math.round(r.offsetMs)} ms`)}`,
       '',
-      dim(`  10s stage ${r.stage10Ms.toFixed(0)}ms  ·  1s residual ${r.residual1Ms.toFixed(0)}ms  ·  leftover ${r.checkMs.toFixed(0)}ms`),
-      dim(`  correlation r=${r.r10.toFixed(2)} / ${r.r1.toFixed(2)}`),
+      dim(`  residual ${r.residualMs >= 0 ? '+' : ''}${r.residualMs}ms  ·  spill ${r.spillRatio.toFixed(1)}×  ·  condition ${r.condition.toFixed(1)}`),
+      dim(`  code correlation projector ${r.projectorR.toFixed(2)} / screen ${r.screenR.toFixed(2)}`),
       dim(`  traces: ${r.logPath}`),
       dim(`  stored in ${cfgStore.configPath()}`),
     ]);
