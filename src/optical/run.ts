@@ -199,16 +199,28 @@ export class OpticalCancelled extends Error {
 export async function captureTimerValidation(
   pb: BothPlayback,
   cameraIndex: number,
+  capture: typeof captureCameraContactSheet = captureCameraContactSheet,
 ): Promise<string> {
   await pb.session.pauseBoth();
   await pb.session.seekBoth(OPTICAL_TIMELINE.validation.start);
   let play: Promise<void> | undefined;
+  let playError: unknown;
+  let captureError: unknown;
+  let imagePath: string | undefined;
   try {
-    const imagePath = await captureCameraContactSheet(
-      cameraIndex,
-      () => { play = pb.session.playBoth(); },
-    );
+    try {
+      imagePath = await capture(cameraIndex, () => {
+        play = Promise.resolve()
+          .then(() => pb.session.playBoth())
+          .catch((error: unknown) => { playError = error; });
+      });
+    } catch (error) {
+      captureError = error;
+    }
     await play;
+    if (playError) throw playError;
+    if (captureError) throw captureError;
+    if (!imagePath) throw new Error('timer contact sheet was not created');
     return imagePath;
   } finally {
     await pb.session.pauseBoth();

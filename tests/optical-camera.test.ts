@@ -33,8 +33,8 @@ describe('camera capture validation', () => {
     ], 2, 2);
 
     assert.equal(sheet.width, 6);
-    assert.equal(sheet.height, 2);
-    assert.deepEqual([...sheet.pixels], [
+    assert.equal(sheet.height, 11);
+    assert.deepEqual([...sheet.pixels.slice(-12)], [
       1, 2, 5, 6, 9, 10,
       3, 4, 7, 8, 11, 12,
     ]);

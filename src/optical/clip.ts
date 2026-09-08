@@ -172,11 +172,24 @@ export function partialClipPath(outputPath: string): string {
   return outputPath.replace(/\.mkv$/, '.partial.mkv');
 }
 
-export function validationFrame(role: OpticalRole, localFrame: number): Uint8Array {
+export function validationFrameTiming(
+  localFrame: number,
+): { frameNumber: number; seconds: number } {
   const frame = Math.max(0, Math.floor(localFrame));
-  const globalFrame = Math.round(OPTICAL_TIMELINE.validation.start * FPS_NUMBER) + frame;
-  const seconds = OPTICAL_TIMELINE.validation.start + frame / FPS_NUMBER;
-  return renderTimerFrame(role, seconds, globalFrame);
+  const introFrames = Math.round(
+    OPTICAL_TIMELINE.characterizeProjector.start * FPS_NUMBER,
+  );
+  const signalFrames = Math.round(
+    (OPTICAL_TIMELINE.check.end - OPTICAL_TIMELINE.characterizeProjector.start) *
+      FPS_NUMBER,
+  );
+  const frameNumber = introFrames + signalFrames + frame;
+  return { frameNumber, seconds: frameNumber / FPS_NUMBER };
+}
+
+export function validationFrame(role: OpticalRole, localFrame: number): Uint8Array {
+  const { frameNumber, seconds } = validationFrameTiming(localFrame);
+  return renderTimerFrame(role, seconds, frameNumber);
 }
 
 function signalRaw(role: OpticalRole): Buffer {

@@ -1,5 +1,7 @@
 import { spawn, execFile } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import {
+  existsSync, mkdirSync, unlinkSync, writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { configDir } from '../config.js';
@@ -33,15 +35,35 @@ export function composeGrayContactSheet(
   if (frames.some((frame) => frame.length !== frameSize)) {
     throw new Error('timer contact-sheet frame size mismatch');
   }
+  const labelHeight = 9;
   const sheetWidth = width * frames.length;
-  const pixels = new Uint8Array(sheetWidth * height);
+  const sheetHeight = height + labelHeight;
+  const pixels = new Uint8Array(sheetWidth * sheetHeight);
+  pixels.fill(12, 0, sheetWidth * labelHeight);
+  const digits = [
+    [0x04, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x0e],
+    [0x0e, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1f],
+    [0x1e, 0x01, 0x01, 0x0e, 0x01, 0x01, 0x1e],
+  ];
+  if (width >= 5) {
+    for (let frame = 0; frame < frames.length; frame++) {
+      const ox = frame * width + Math.floor((width - 5) / 2);
+      for (let y = 0; y < 7; y++) {
+        for (let x = 0; x < 5; x++) {
+          if (((digits[frame]![y]! >> (4 - x)) & 1) !== 0) {
+            pixels[(y + 1) * sheetWidth + ox + x] = 255;
+          }
+        }
+      }
+    }
+  }
   for (let y = 0; y < height; y++) {
     for (let frame = 0; frame < frames.length; frame++) {
       const source = frames[frame]!.subarray(y * width, (y + 1) * width);
-      pixels.set(source, y * sheetWidth + frame * width);
+      pixels.set(source, (y + labelHeight) * sheetWidth + frame * width);
     }
   }
-  return { width: sheetWidth, height, pixels };
+  return { width: sheetWidth, height: sheetHeight, pixels };
 }
 
 export async function writeGrayContactSheet(
@@ -69,7 +91,9 @@ export async function writeGrayContactSheet(
   } catch {
     return ppm;
   }
-  return existsSync(destination) ? destination : ppm;
+  if (!existsSync(destination)) return ppm;
+  try { unlinkSync(ppm); } catch { /* best-effort cleanup */ }
+  return destination;
 }
 
 export async function captureCameraContactSheet(

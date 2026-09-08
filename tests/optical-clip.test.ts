@@ -8,6 +8,7 @@ import {
   partialClipPath,
   signalLumaAt,
   validationFrame,
+  validationFrameTiming,
 } from '../src/optical/clip.js';
 
 describe('coded optical clips', () => {
@@ -63,5 +64,12 @@ describe('coded optical clips', () => {
     assert.equal(projector.length, screen.length);
     assert.notDeepEqual(projector, screen);
     assert.notDeepEqual(projector, validationFrame('projector', 13));
+  });
+
+  it('burns the actual encoded frame PTS into the validation timer', () => {
+    assert.deepEqual(validationFrameTiming(0), {
+      frameNumber: 1703,
+      seconds: 1703 / (24000 / 1001),
+    });
   });
 });
