@@ -2,7 +2,11 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import type { BothPlayback } from '../playback.js';
 import { sleep } from '../clock.js';
 import { OPTICAL_TIMELINE } from './clip.js';
-import { captureGray, CAPTURE_FPS } from './camera.js';
+import {
+  CAPTURE_FPS,
+  captureCameraContactSheet,
+  captureGray,
+} from './camera.js';
 import {
   FRAME_H,
   FRAME_W,
@@ -189,6 +193,25 @@ export class OpticalCancelled extends Error {
   constructor() {
     super('cancelled');
     this.name = 'OpticalCancelled';
+  }
+}
+
+export async function captureTimerValidation(
+  pb: BothPlayback,
+  cameraIndex: number,
+): Promise<string> {
+  await pb.session.pauseBoth();
+  await pb.session.seekBoth(OPTICAL_TIMELINE.validation.start);
+  let play: Promise<void> | undefined;
+  try {
+    const imagePath = await captureCameraContactSheet(
+      cameraIndex,
+      () => { play = pb.session.playBoth(); },
+    );
+    await play;
+    return imagePath;
+  } finally {
+    await pb.session.pauseBoth();
   }
 }
 

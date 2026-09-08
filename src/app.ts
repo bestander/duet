@@ -12,8 +12,16 @@ import { ensureCalibrationClip, haveFfmpeg, SWEEP_SECONDS } from './calibrate.js
 import { ensureOpticalClips } from './optical/clip.js';
 import { listCameras, resolveCamera } from './optical/camera.js';
 import { confirmCameraFraming } from './optical/framing.js';
-import { measureOptical, OpticalCancelled } from './optical/run.js';
+import {
+  captureTimerValidation,
+  measureOptical,
+  OpticalCancelled,
+} from './optical/run.js';
 import { formatLabelPreview } from './optical/preview.js';
+import {
+  shouldSaveValidation,
+  type TimerValidationChoice,
+} from './optical/validation.js';
 import { spawn } from 'node:child_process';
 import { startPlayback, type BothPlayback } from './playback.js';
 import type { Player } from './players/types.js';
@@ -802,6 +810,7 @@ async function syncByCamera(
     { id: 'measure', label: 'Measure coded delay' },
     { id: 'apply', label: 'Apply offset' },
     { id: 'check', label: 'Verify residual' },
+    { id: 'timer', label: 'Visual timer check' },
   ]);
   prog.start();
   prog.go('clip', 'checking');
@@ -878,6 +887,68 @@ async function syncByCamera(
       },
     });
     prog.done('check', `residual ${r.residualMs >= 0 ? '+' : ''}${r.residualMs}ms`);
+
+    let validationChoice: TimerValidationChoice = 'reject';
+    for (;;) {
+      prog.go('timer', 'capturing three timer snapshots');
+      try {
+        const imagePath = await captureTimerValidation(pb, cam.index);
+        prog.done('timer', 'preview ready');
+        prog.stop();
+        spawn('open', ['-g', imagePath], { stdio: 'ignore' }).on('error', () => {});
+        validationChoice = await select(
+          'Timer validation',
+          [
+            {
+              label: 'Timers match within one frame — save',
+              value: 'match' as const,
+              hint: `offset ${r.offsetMs >= 0 ? '+' : ''}${r.offsetMs}ms · residual ${r.residualMs >= 0 ? '+' : ''}${r.residualMs}ms`,
+            },
+            {
+              label: 'Calibration looks wrong — do not save',
+              value: 'reject' as const,
+            },
+            {
+              label: 'Save anyway',
+              value: 'override' as const,
+              hint: 'ignore the visual check',
+            },
+          ],
+          { footer: `Preview: ${imagePath} · compare timestamp and FRAME on both screens` },
+        ) ?? 'reject';
+        break;
+      } catch (error) {
+        prog.stop();
+        const message = (error as Error).message;
+        const recovery = await select(
+          'Timer snapshot failed',
+          [
+            { label: 'Retry snapshot', value: 'retry' as const },
+            { label: 'Save calibration anyway', value: 'override' as const },
+            { label: 'Cancel without saving', value: 'reject' as const },
+          ],
+          { footer: message },
+        );
+        if (recovery === 'retry') {
+          prog.start();
+          continue;
+        }
+        validationChoice = recovery ?? 'reject';
+        break;
+      }
+    }
+
+    if (!shouldSaveValidation(validationChoice)) {
+      await pb.cleanup();
+      pb = undefined;
+      await pause('Calibration not saved', [
+        '  The timer comparison was rejected.',
+        '',
+        dim('  Your previously saved offset was not changed.'),
+      ]);
+      return;
+    }
+
     prog.stop();
     await pb.cleanup();
     pb = undefined;

@@ -22,8 +22,12 @@ import { haveFfmpeg } from './calibrate.js';
 import { ensureOpticalClips } from './optical/clip.js';
 import { listCameras, resolveCamera } from './optical/camera.js';
 import { confirmCameraFraming } from './optical/framing.js';
-import { measureOptical } from './optical/run.js';
+import { captureTimerValidation, measureOptical } from './optical/run.js';
 import { formatLabelPreview } from './optical/preview.js';
+import {
+  shouldSaveValidation,
+  type TimerValidationChoice,
+} from './optical/validation.js';
 import { selftestCorrelate } from './optical/correlate.js';
 import {
   plexSignIn, plexSignOut, plexServers, plexSearch, plexDownload,
@@ -474,6 +478,49 @@ async function optical(args: Args): Promise<void> {
       },
     });
     process.stdout.write('\n');
+
+    let validationChoice: TimerValidationChoice = 'reject';
+    for (;;) {
+      try {
+        console.log('Capturing three timer snapshots ...');
+        const imagePath = await captureTimerValidation(pb, cam.index);
+        spawn('open', ['-g', imagePath], { stdio: 'ignore' }).on('error', () => {});
+        console.log(`  preview ${imagePath}`);
+        console.log('  Compare the timestamp and FRAME number visible on both screens.');
+        const readline = await import('node:readline/promises');
+        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+        try {
+          const answer = (await rl.question(
+            '  [m]atch within one frame · [r]eject · [s]ave anyway: ',
+          )).trim().toLowerCase();
+          validationChoice =
+            answer === 'm' ? 'match' : answer === 's' ? 'override' : 'reject';
+        } finally {
+          rl.close();
+        }
+        break;
+      } catch (error) {
+        console.error(`Timer snapshot failed: ${(error as Error).message}`);
+        const readline = await import('node:readline/promises');
+        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+        try {
+          const answer = (await rl.question(
+            '  [t]ry snapshot again · [s]ave anyway · [c]ancel: ',
+          )).trim().toLowerCase();
+          if (answer === 't') continue;
+          validationChoice = answer === 's' ? 'override' : 'reject';
+        } finally {
+          rl.close();
+        }
+        break;
+      }
+    }
+
+    if (!shouldSaveValidation(validationChoice)) {
+      console.log('Calibration not saved; the previous offset is unchanged.');
+      return;
+    }
+
     c.offsets[displayName] = Math.round(r.offsetMs);
     cfgStore.save(c);
     console.log(`\nsaved ${displayName}: ${r.offsetMs >= 0 ? '+' : ''}${Math.round(r.offsetMs)} ms`);
