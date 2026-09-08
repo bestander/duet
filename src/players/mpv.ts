@@ -31,6 +31,19 @@ export function shouldReassertFullscreen(fullscreen: boolean | undefined): boole
   return fullscreen !== false;
 }
 
+export function displayArgs(
+  options: Pick<MpvOptions, 'screen' | 'fullscreen'>,
+): string[] {
+  const args: string[] = [];
+  if (options.screen !== undefined) args.push(`--screen=${options.screen}`);
+  if (options.fullscreen !== false) {
+    args.push('--fullscreen=yes');
+    if (options.screen !== undefined) args.push(`--fs-screen=${options.screen}`);
+    args.push('--macos-geometry-calculation=whole');
+  }
+  return args;
+}
+
 /**
  * The slave player.
  *
@@ -84,11 +97,7 @@ export class MpvPlayer implements Player {
       args.push(`--vf=scale=-2:${o.scaleHeight}:force_original_aspect_ratio=decrease`);
     }
     if (o.extraArgs) args.push(...o.extraArgs);
-    if (o.screen !== undefined) args.push(`--screen=${o.screen}`);
-    if (o.fullscreen !== false) {
-      args.push('--fullscreen=yes');
-      if (o.screen !== undefined) args.push(`--fs-screen=${o.screen}`);
-    }
+    args.push(...displayArgs(o));
     args.push('--', o.source);
 
     this.proc = spawn(o.binary ?? 'mpv', args, { stdio: ['ignore', 'ignore', 'pipe'] });
