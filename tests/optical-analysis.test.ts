@@ -178,4 +178,43 @@ describe('spill-resistant timing analysis', () => {
       /saturated in \d+% of samples/,
     );
   });
+
+  it('finds each code phase when camera capture starts after playback', () => {
+    const matrix: MixingMatrix = [[85, 7], [55, 14]];
+    const reference = sampleCode(projectorCode().slice(0, 36), 30);
+    const zero = new Array<number>(reference.length).fill(0);
+    const projectorFull = mix(matrix, shifted(reference, 2), zero, 0.1);
+    const screenFull = mix(matrix, zero, shifted(reference, 3), 0.1);
+    const crop = (pair: RegionPair, start: number, length: number): RegionPair => [
+      pair[0].slice(start, start + length),
+      pair[1].slice(start, start + length),
+    ];
+    const fitted = estimateMixingMatrix(
+      crop(projectorFull, 25, 120),
+      crop(screenFull, 30, 120),
+      reference,
+      10,
+    );
+
+    const projectorReference = sampleCode(projectorCode(), 30);
+    const screenReference = sampleCode(screenCode(), 30);
+    const cameraStart = 80;
+    const projectorDelay = 2.25;
+    const screenDelay = 6.5;
+    const observations = mix(
+      matrix,
+      shifted(projectorReference, projectorDelay).slice(cameraStart, cameraStart + 420),
+      shifted(screenReference, screenDelay).slice(cameraStart, cameraStart + 420),
+      0.5,
+    );
+    const result = analyzeTimingCapture(
+      observations,
+      fitted.matrix,
+      projectorReference,
+      screenReference,
+      12,
+    );
+
+    assert.ok(Math.abs(result.offsetSamples - (screenDelay - projectorDelay)) < 0.4);
+  });
 });

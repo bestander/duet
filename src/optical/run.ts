@@ -1,54 +1,79 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import type { BothPlayback } from '../playback.js';
 import { sleep } from '../clock.js';
-import { CLIP } from './clip.js';
+import { OPTICAL_TIMELINE } from './clip.js';
 import { captureGray, CAPTURE_FPS } from './camera.js';
-import { averageFrames, largestBrightBlob, lumaSeries, meanMasked, FRAME_H, FRAME_W, type Blob } from './image.js';
-import { xcorrPeak, zscore } from './correlate.js';
+import {
+  FRAME_H,
+  FRAME_W,
+  averageFrames,
+  erodeMask,
+  largestBrightBlob,
+  maskArea,
+  meanMasked,
+  type Blob,
+} from './image.js';
+import {
+  analyzeTimingCapture,
+  estimateMixingMatrix,
+  projectorCode,
+  sampleCode,
+  screenCode,
+  type RegionPair,
+} from './analysis.js';
 import { writeLabelPreview, type LabelPreview } from './preview.js';
 
 export interface OpticalResult {
   offsetMs: number;
-  stage10Ms: number;
-  residual1Ms: number;
-  checkMs: number;
-  r10: number;
-  r1: number;
+  residualMs: number;
+  projectorR: number;
+  screenR: number;
+  condition: number;
+  spillRatio: number;
   logPath: string;
 }
 
+function midpoint(segment: { start: number; end: number }): number {
+  return (segment.start + segment.end) / 2;
+}
+
 function dropWarmup(frames: Uint8Array[], sec: number): Uint8Array[] {
-  const n = Math.round(sec * CAPTURE_FPS);
-  return frames.length > n + 10 ? frames.slice(n) : frames;
+  const count = Math.round(sec * CAPTURE_FPS);
+  return frames.length > count + 10 ? frames.slice(count) : frames;
 }
 
 async function showStill(
   pb: BothPlayback,
-  masterT: number,
-  slaveT: number,
+  projectorTime: number,
+  screenTime: number,
 ): Promise<void> {
-  await Promise.all([pb.kodi.seek(masterT), pb.mpv.seek(slaveT)]);
+  await Promise.all([pb.kodi.seek(projectorTime), pb.mpv.seek(screenTime)]);
   await Promise.all([pb.kodi.pause(), pb.mpv.pause()]);
   await sleep(0.9);
 }
 
-/** Strobe one player while the other stays black, then freeze on its colour card. */
 async function blinkThenHold(pb: BothPlayback, who: 'master' | 'slave'): Promise<void> {
   const on = who === 'master' ? pb.kodi : pb.mpv;
   const off = who === 'master' ? pb.mpv : pb.kodi;
-  const flash = who === 'master' ? CLIP.projFlash : CLIP.slaveFlash;
-  const card = who === 'master' ? CLIP.projCard : CLIP.slaveCard;
+  const flash = who === 'master'
+    ? OPTICAL_TIMELINE.projectorFlash
+    : OPTICAL_TIMELINE.screenFlash;
+  const card = who === 'master'
+    ? OPTICAL_TIMELINE.projectorCard
+    : OPTICAL_TIMELINE.screenCard;
 
-  await off.seek((CLIP.black.start + CLIP.black.end) / 2);
+  await off.seek(midpoint(OPTICAL_TIMELINE.black));
   await off.pause();
   await on.seek(flash.start);
   await on.play();
   await on.osd(who === 'master' ? 'PROJECTOR — blinking' : 'SECOND SCREEN — blinking', 3500);
   await sleep(Math.max(0.8, flash.end - flash.start - 0.2));
-  await on.seek((card.start + card.end) / 2);
+  await on.seek(midpoint(card));
   await on.pause();
   await on.osd(
-    who === 'master' ? 'PROJECTOR — red card, hold still' : 'SECOND SCREEN — green card, hold still',
+    who === 'master'
+      ? 'PROJECTOR — red card, hold still'
+      : 'SECOND SCREEN — green card, hold still',
     8000,
   );
   await sleep(0.5);
@@ -57,13 +82,9 @@ async function blinkThenHold(pb: BothPlayback, who: 'master' | 'slave'): Promise
 async function holdLabelCards(pb: BothPlayback): Promise<void> {
   await showStill(
     pb,
-    (CLIP.projCard.start + CLIP.projCard.end) / 2,
-    (CLIP.slaveCard.start + CLIP.slaveCard.end) / 2,
+    midpoint(OPTICAL_TIMELINE.projectorCard),
+    midpoint(OPTICAL_TIMELINE.screenCard),
   );
-  await Promise.all([
-    pb.kodi.osd('If you can read PROJECTOR, this screen is live', 12000),
-    pb.mpv.osd('If you can read SECOND SCREEN, this screen is live', 12000),
-  ]);
 }
 
 async function waitReady(
@@ -73,46 +94,90 @@ async function waitReady(
 ): Promise<void> {
   const deadline = Date.now() + timeoutSec * 1000;
   while (Date.now() < deadline) {
-    const s = pb.session.summary;
+    const summary = pb.session.summary;
     if (
-      s &&
-      Number.isFinite(s.errorMs) &&
-      Math.abs(s.errorMs) < 60 &&
-      !s.parked &&
-      s.action.reason !== 'warming up' &&
-      s.action.reason !== 'hold'
+      summary &&
+      Number.isFinite(summary.errorMs) &&
+      Math.abs(summary.errorMs) < 60 &&
+      !summary.parked &&
+      summary.action.reason !== 'warming up' &&
+      summary.action.reason !== 'hold'
     ) {
       return;
     }
     const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-    const err = s && Number.isFinite(s.errorMs)
-      ? `${s.errorMs >= 0 ? '+' : ''}${s.errorMs.toFixed(0)}ms`
+    const error = summary && Number.isFinite(summary.errorMs)
+      ? `${summary.errorMs >= 0 ? '+' : ''}${summary.errorMs.toFixed(0)}ms`
       : 'warming up';
-    onTick?.(`clocks ${err}  ·  ${left}s`);
+    onTick?.(`clocks ${error} · ${left}s`);
     await sleep(0.25);
   }
 }
 
-function lagMs(master: number[], slave: number[], maxLagSec: number): { ms: number; r: number } {
-  const peak = xcorrPeak(
-    zscore(master),
-    zscore(slave),
-    Math.round(maxLagSec * CAPTURE_FPS),
-  );
-  if (peak.r < -0.35) {
-    throw new Error(
-      `the two screens' brightness moved in opposite directions (r=${peak.r.toFixed(2)}). ` +
-        'Usually camera auto-exposure: dim the room, fill more of the frame with the two ' +
-        'displays, and confirm the RED/GREEN cards matched the real screens.',
-    );
+function overlapFraction(a: Uint8Array, b: Uint8Array): number {
+  let overlap = 0;
+  let union = 0;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] || b[i]) union++;
+    if (a[i] && b[i]) overlap++;
   }
-  if (peak.r < 0.25) {
-    throw new Error(
-      `correlation too weak (r=${peak.r.toFixed(2)}). Both labelled cards must stay in ` +
-        'the camera frame; turn off projector dynamic contrast / eco modes.',
-    );
-  }
-  return { ms: (peak.lag / CAPTURE_FPS) * 1000, r: peak.r };
+  return union === 0 ? 1 : overlap / union;
+}
+
+function regionSeries(
+  frames: readonly Uint8Array[],
+  projectorMask: Uint8Array,
+  screenMask: Uint8Array,
+): RegionPair {
+  return [
+    frames.map((frame) => meanMasked(frame, projectorMask)),
+    frames.map((frame) => meanMasked(frame, screenMask)),
+  ];
+}
+
+export function offsetMilliseconds(samples: number, fps: number): number {
+  return Math.round((samples / fps) * 1000);
+}
+
+async function captureSegment(
+  pb: BothPlayback,
+  cameraIndex: number,
+  start: number,
+  seconds: number,
+  onTick: (elapsed: number, total: number) => void,
+): Promise<Uint8Array[]> {
+  await pb.session.seekBoth(start);
+  await pb.session.playBoth();
+  const frames = await captureGray(cameraIndex, seconds, onTick);
+  await pb.session.pauseBoth();
+  return frames;
+}
+
+function timingCsv(
+  observations: RegionPair,
+  recovered: RegionPair,
+  checkObservations: RegionPair,
+  checkRecovered: RegionPair,
+): string {
+  const lines = [
+    'stage,i,projector_region,screen_region,recovered_projector,recovered_screen',
+  ];
+  const append = (stage: string, raw: RegionPair, clean: RegionPair): void => {
+    const count = Math.min(raw[0].length, raw[1].length, clean[0].length, clean[1].length);
+    for (let i = 0; i < count; i++) {
+      lines.push([
+        stage,
+        i,
+        raw[0][i]!.toFixed(3),
+        raw[1][i]!.toFixed(3),
+        clean[0][i]!.toFixed(5),
+        clean[1][i]!.toFixed(5),
+      ].join(','));
+    }
+  };
+  append('measure', observations, recovered);
+  append('check', checkObservations, checkRecovered);
+  return lines.join('\n') + '\n';
 }
 
 export class OpticalCancelled extends Error {
@@ -125,169 +190,174 @@ export class OpticalCancelled extends Error {
 export type OpticalPhase =
   | 'label-master'
   | 'label-slave'
-  | 'lock-1'
-  | 'cap-1'
-  | 'lock-2'
-  | 'cap-2'
+  | 'characterize-projector'
+  | 'characterize-screen'
+  | 'lock'
+  | 'measure'
+  | 'apply'
   | 'check';
 
 export async function measureOptical(
   pb: BothPlayback,
   cameraIndex: number,
-  report: (ev: { phase: OpticalPhase; detail: string }) => void,
-  opts: {
+  report: (event: { phase: OpticalPhase; detail: string }) => void,
+  options: {
     slaveName?: string;
     confirm?: (preview: LabelPreview) => Promise<'ok' | 'retry' | 'abort'>;
   } = {},
 ): Promise<OpticalResult> {
-  const slaveName = opts.slaveName ?? 'second screen';
-
-  const capTick = (phase: OpticalPhase) => (elapsed: number, total: number): void => {
-    report({ phase, detail: `${elapsed.toFixed(0)} / ${total.toFixed(0)}s` });
+  const slaveName = options.slaveName ?? 'second screen';
+  const tick = (phase: OpticalPhase) => (elapsed: number, total: number): void => {
+    const detail = elapsed <= total + 0.2
+      ? `${elapsed.toFixed(1)} / ${total.toFixed(0)}s`
+      : `waiting on camera ${elapsed.toFixed(0)}s`;
+    report({ phase, detail });
   };
 
-  let masterBlob: Blob;
-  let slaveBlob: Blob;
+  let projectorBlob: Blob;
+  let screenBlob: Blob;
   for (;;) {
-    report({ phase: 'label-master', detail: 'projector blinking, then red PROJECTOR card' });
+    report({ phase: 'label-master', detail: 'projector blinking, then red card' });
     await blinkThenHold(pb, 'master');
-    const masterFrames = dropWarmup(await captureGray(cameraIndex, 1.4, capTick('label-master')), 0.35);
-    const masterStill = averageFrames(masterFrames);
-    masterBlob = largestBrightBlob(masterStill, FRAME_W, FRAME_H);
-    await pb.kodi.osd('Camera tagged this as PROJECTOR', 5000);
+    const projectorFrames = dropWarmup(
+      await captureGray(cameraIndex, 3, tick('label-master')),
+      0.4,
+    );
+    const projectorStill = averageFrames(projectorFrames);
+    projectorBlob = largestBrightBlob(projectorStill, FRAME_W, FRAME_H);
 
     report({ phase: 'label-slave', detail: 'second screen blinking, then green card' });
     await blinkThenHold(pb, 'slave');
-    const slaveFrames = dropWarmup(await captureGray(cameraIndex, 1.4, capTick('label-slave')), 0.35);
-    const slaveStill = averageFrames(slaveFrames);
-    slaveBlob = largestBrightBlob(slaveStill, FRAME_W, FRAME_H);
-    await pb.mpv.osd('Camera tagged this as SECOND SCREEN', 5000);
+    const screenFrames = dropWarmup(
+      await captureGray(cameraIndex, 3, tick('label-slave')),
+      0.4,
+    );
+    const screenStill = averageFrames(screenFrames);
+    screenBlob = largestBrightBlob(screenStill, FRAME_W, FRAME_H);
 
-    const overlap = overlapFrac(masterBlob.mask, slaveBlob.mask);
-    if (overlap > 0.5) {
+    if (overlapFraction(projectorBlob.mask, screenBlob.mask) > 0.5) {
       throw new Error(
-        'the two lit regions overlap — the camera is not seeing two separate screens. ' +
-          'Place them side by side, both fully in frame.',
+        'the two lit regions overlap — place the displays side by side, both fully in frame.',
       );
     }
 
-    const preview = await writeLabelPreview(masterStill, slaveStill, masterBlob, slaveBlob, slaveName);
-    report({
-      phase: 'label-slave',
-      detail: `P ${preview.projector.side} ${preview.projector.areaPct.toFixed(0)}%   ` +
-        `S ${preview.slave.side} ${preview.slave.areaPct.toFixed(0)}%`,
-    });
+    const preview = await writeLabelPreview(
+      projectorStill,
+      screenStill,
+      projectorBlob,
+      screenBlob,
+      slaveName,
+    );
     await holdLabelCards(pb);
-    if (!opts.confirm) break;
-    const verdict = await opts.confirm(preview);
+    if (!options.confirm) break;
+    const verdict = await options.confirm(preview);
     if (verdict === 'ok') break;
     if (verdict === 'abort') throw new OpticalCancelled();
   }
 
-  const watch = (phase: OpticalPhase, total: number) => {
-    let elapsed = 0;
-    return {
-      tick: (e: number, t: number): void => {
-        elapsed = e;
-        report({ phase, detail: `${e.toFixed(0)} / ${t.toFixed(0)}s` });
-      },
-      frame: (f: Uint8Array): void => {
-        const p = meanMasked(f, masterBlob.mask);
-        const s = meanMasked(f, slaveBlob.mask);
-        report({
-          phase,
-          detail: `${elapsed.toFixed(0)} / ${total}s   projector ${p.toFixed(0)}   ${slaveName} ${s.toFixed(0)}`,
-        });
-      },
-    };
-  };
-
-  mkdirSync('logs', { recursive: true });
-  const logPath = `logs/optical-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`;
-
-  void pb.session.run();
-  pb.session.setOffsetMs(0);
-  await pb.session.seekBoth(CLIP.tri10.start + 2);
-  await pb.session.playBoth();
-  report({ phase: 'lock-1', detail: 'waiting for clocks to lock' });
-  await waitReady(pb, 20, (d) => report({ phase: 'lock-1', detail: d }));
-
-  const w1 = watch('cap-1', 22);
-  report({ phase: 'cap-1', detail: 'watching the 10s ramp' });
-  const cap10 = dropWarmup(await captureGray(cameraIndex, 22, w1.tick, w1.frame), 0.4);
-  const m10 = lumaSeries(cap10, masterBlob.mask);
-  const s10 = lumaSeries(cap10, slaveBlob.mask);
-  const stage10 = lagMs(m10, s10, 4.5);
-
-  pb.session.setOffsetMs(stage10.ms);
-  await pb.session.seekBoth(CLIP.tri1.start + 2);
-  await pb.session.playBoth();
-  report({ phase: 'lock-2', detail: `applied ${stage10.ms.toFixed(0)}ms, locking again` });
-  await waitReady(pb, 18, (d) => report({ phase: 'lock-2', detail: d }));
-
-  const w2 = watch('cap-2', 12);
-  report({ phase: 'cap-2', detail: 'watching the 1s ramp' });
-  const cap1 = dropWarmup(await captureGray(cameraIndex, 12, w2.tick, w2.frame), 0.4);
-  const m1 = lumaSeries(cap1, masterBlob.mask);
-  const s1 = lumaSeries(cap1, slaveBlob.mask);
-  const residual = lagMs(m1, s1, 0.45);
-
-  if (Math.abs(residual.ms) > 400) {
+  const erosion = Math.max(2, Math.round(Math.min(FRAME_W, FRAME_H) * 0.015));
+  const projectorMask = erodeMask(projectorBlob.mask, FRAME_W, FRAME_H, erosion);
+  const screenMask = erodeMask(screenBlob.mask, FRAME_W, FRAME_H, erosion);
+  const minimumArea = FRAME_W * FRAME_H * 0.0025;
+  if (maskArea(projectorMask) < minimumArea || maskArea(screenMask) < minimumArea) {
     throw new Error(
-      `stage 2 residual ${residual.ms.toFixed(0)}ms disagrees with stage 1 ` +
-        `(${stage10.ms.toFixed(0)}ms) — likely a period unwrap. Dim lights and retry.`,
+      'a screen region is too small after removing reflective edges; move the camera closer.',
     );
   }
 
-  const offsetMs = stage10.ms + residual.ms;
-  pb.session.setOffsetMs(offsetMs);
-  await pb.session.resync();
-  await sleep(2);
+  void pb.session.run();
+  pb.session.setOffsetMs(0);
+  const charReference = sampleCode(projectorCode().slice(0, 36), CAPTURE_FPS);
 
-  report({ phase: 'check', detail: 'measuring leftover error' });
-  const wC = watch('check', 8);
-  const capC = dropWarmup(await captureGray(cameraIndex, 8, wC.tick, wC.frame), 0.3);
-  const check = lagMs(
-    lumaSeries(capC, masterBlob.mask),
-    lumaSeries(capC, slaveBlob.mask),
-    0.45,
+  report({ phase: 'characterize-projector', detail: 'measuring projector spill' });
+  const projectorOnlyFrames = await captureSegment(
+    pb,
+    cameraIndex,
+    OPTICAL_TIMELINE.characterizeProjector.start,
+    4.5,
+    tick('characterize-projector'),
   );
+  const projectorOnly = regionSeries(projectorOnlyFrames, projectorMask, screenMask);
 
-  writeFileSync(logPath, seriesCsv(m10, s10, m1, s1) + '\n');
+  report({ phase: 'characterize-screen', detail: 'measuring second-screen signal' });
+  const screenOnlyFrames = await captureSegment(
+    pb,
+    cameraIndex,
+    OPTICAL_TIMELINE.characterizeScreen.start,
+    4.5,
+    tick('characterize-screen'),
+  );
+  const screenOnly = regionSeries(screenOnlyFrames, projectorMask, screenMask);
+  const mixing = estimateMixingMatrix(
+    projectorOnly,
+    screenOnly,
+    charReference,
+    CAPTURE_FPS,
+  );
+  report({
+    phase: 'characterize-screen',
+    detail: `spill ${mixing.spillRatio.toFixed(1)}× · condition ${mixing.condition.toFixed(1)}`,
+  });
+
+  report({ phase: 'lock', detail: 'locking playback clocks' });
+  await pb.session.seekBoth(OPTICAL_TIMELINE.timing.start);
+  await pb.session.playBoth();
+  await waitReady(pb, 8, (detail) => report({ phase: 'lock', detail }));
+
+  report({ phase: 'measure', detail: 'watching distinct brightness codes' });
+  const timingFrames = await captureGray(cameraIndex, 14, tick('measure'));
+  await pb.session.pauseBoth();
+  const observations = regionSeries(timingFrames, projectorMask, screenMask);
+  const projectorReference = sampleCode(projectorCode(), CAPTURE_FPS);
+  const screenReference = sampleCode(screenCode(), CAPTURE_FPS);
+  const timing = analyzeTimingCapture(
+    observations,
+    mixing.matrix,
+    projectorReference,
+    screenReference,
+    CAPTURE_FPS * 3,
+  );
+  const offsetMs = offsetMilliseconds(timing.offsetSamples, CAPTURE_FPS);
+
+  report({ phase: 'apply', detail: `applying ${offsetMs >= 0 ? '+' : ''}${offsetMs}ms` });
+  pb.session.setOffsetMs(offsetMs);
+  await pb.session.seekBoth(OPTICAL_TIMELINE.check.start);
+  await pb.session.playBoth();
+  await waitReady(pb, 8, (detail) => report({ phase: 'apply', detail }));
+
+  report({ phase: 'check', detail: 'verifying leftover error' });
+  const checkFrames = await captureGray(cameraIndex, 12, tick('check'));
+  await pb.session.pauseBoth();
+  const checkObservations = regionSeries(checkFrames, projectorMask, screenMask);
+  const check = analyzeTimingCapture(
+    checkObservations,
+    mixing.matrix,
+    projectorReference,
+    screenReference,
+    CAPTURE_FPS * 3,
+  );
+  const residualMs = offsetMilliseconds(check.offsetSamples, CAPTURE_FPS);
+  if (Math.abs(residualMs) > 80) {
+    throw new Error(
+      `residual ${residualMs >= 0 ? '+' : ''}${residualMs}ms after applying ` +
+        `${offsetMs >= 0 ? '+' : ''}${offsetMs}ms; keep the camera still and retry.`,
+    );
+  }
+
+  mkdirSync('logs', { recursive: true });
+  const logPath = `logs/optical-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`;
+  writeFileSync(
+    logPath,
+    timingCsv(observations, timing.recovered, checkObservations, check.recovered),
+  );
 
   return {
     offsetMs,
-    stage10Ms: stage10.ms,
-    residual1Ms: residual.ms,
-    checkMs: check.ms,
-    r10: stage10.r,
-    r1: residual.r,
+    residualMs,
+    projectorR: timing.projectorR,
+    screenR: timing.screenR,
+    condition: mixing.condition,
+    spillRatio: mixing.spillRatio,
     logPath,
   };
-}
-
-function overlapFrac(a: Uint8Array, b: Uint8Array): number {
-  let both = 0;
-  let any = 0;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] || b[i]) any++;
-    if (a[i] && b[i]) both++;
-  }
-  return any === 0 ? 1 : both / any;
-}
-
-function seriesCsv(
-  m10: number[],
-  s10: number[],
-  m1: number[],
-  s1: number[],
-): string {
-  const lines = ['stage,i,master_luma,slave_luma'];
-  for (let i = 0; i < m10.length; i++) {
-    lines.push(`10,${i},${m10[i]!.toFixed(3)},${s10[i]!.toFixed(3)}`);
-  }
-  for (let i = 0; i < m1.length; i++) {
-    lines.push(`1,${i},${m1[i]!.toFixed(3)},${s1[i]!.toFixed(3)}`);
-  }
-  return lines.join('\n');
 }

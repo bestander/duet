@@ -1,4 +1,4 @@
-import { xcorrPeak, zscore } from './correlate.js';
+import { zscore } from './correlate.js';
 
 export const CODE_CHIPS = 127;
 export const CHIP_SECONDS = 1 / 6;
@@ -102,25 +102,25 @@ function centered(values: readonly number[]): number[] {
   return values.map((value) => value - m);
 }
 
-function fitAtLag(
+function fitAtOffset(
   reference: readonly number[],
   observed: readonly number[],
-  lag: number,
+  offset: number,
 ): { gain: number; snr: number } {
   const x = centered(reference);
   const y = centered(observed);
   let xy = 0;
   let xx = 0;
   const pairs: Array<[number, number]> = [];
-  for (let i = 0; i < x.length; i++) {
-    const j = i + lag;
-    if (j < 0 || j >= y.length - 1) continue;
+  for (let i = 0; i < y.length; i++) {
+    const j = i + offset;
+    if (j < 0 || j >= x.length - 1) continue;
     const lo = Math.floor(j);
     const fraction = j - lo;
-    const actual = y[lo]! * (1 - fraction) + y[lo + 1]! * fraction;
-    xy += x[i]! * actual;
-    xx += x[i]! * x[i]!;
-    pairs.push([x[i]!, actual]);
+    const expected = x[lo]! * (1 - fraction) + x[lo + 1]! * fraction;
+    xy += expected * y[i]!;
+    xx += expected * expected;
+    pairs.push([expected, y[i]!]);
   }
   const gain = xx > 0 ? xy / xx : 0;
   let signalSq = 0;
@@ -141,12 +141,43 @@ function bestFit(
   reference: readonly number[],
   maxLagSamples: number,
 ): { lag: number; r: number; gain: number; snr: number } {
-  if (observed.length !== reference.length) {
-    throw new Error('optical reference and observation lengths differ');
+  const x = zscore(reference);
+  const y = zscore(observed);
+  const minOffset = -maxLagSamples;
+  const maxOffset = Math.max(minOffset, reference.length - observed.length + maxLagSamples);
+  const correlationAt = (offset: number): number => {
+    let sum = 0;
+    let count = 0;
+    for (let i = 0; i < y.length; i++) {
+      const j = i + offset;
+      if (j < 0 || j >= x.length) continue;
+      sum += x[j]! * y[i]!;
+      count++;
+    }
+    return count >= Math.min(8, y.length) ? sum / count : -Infinity;
+  };
+
+  let bestOffset = minOffset;
+  let bestR = -Infinity;
+  for (let offset = minOffset; offset <= maxOffset; offset++) {
+    const r = correlationAt(offset);
+    if (r > bestR) {
+      bestR = r;
+      bestOffset = offset;
+    }
   }
-  const peak = xcorrPeak(zscore(reference), zscore(observed), maxLagSamples);
-  const fit = fitAtLag(reference, observed, Math.round(peak.lag));
-  return { lag: peak.lag, r: peak.r, ...fit };
+  let refinedOffset = bestOffset;
+  if (bestOffset > minOffset && bestOffset < maxOffset) {
+    const y0 = correlationAt(bestOffset - 1);
+    const y1 = bestR;
+    const y2 = correlationAt(bestOffset + 1);
+    const denom = y0 - 2 * y1 + y2;
+    if (Number.isFinite(denom) && Math.abs(denom) > 1e-12) {
+      refinedOffset = bestOffset + (y0 - y2) / (2 * denom);
+    }
+  }
+  const fit = fitAtOffset(reference, observed, refinedOffset);
+  return { lag: -refinedOffset, r: bestR, ...fit };
 }
 
 function sourceColumn(
@@ -156,10 +187,10 @@ function sourceColumn(
 ): [number, number] {
   const fits = observations.map((region) => bestFit(region, reference, maxLagSamples));
   const strongest = Math.abs(fits[0]!.gain) >= Math.abs(fits[1]!.gain) ? fits[0]! : fits[1]!;
-  const lag = strongest.lag;
+  const offset = -strongest.lag;
   return [
-    fitAtLag(reference, observations[0], lag).gain,
-    fitAtLag(reference, observations[1], lag).gain,
+    fitAtOffset(reference, observations[0], offset).gain,
+    fitAtOffset(reference, observations[1], offset).gain,
   ];
 }
 
