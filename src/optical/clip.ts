@@ -5,7 +5,12 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { dirname, join } from 'node:path';
 import { resolveDataPath } from '../config.js';
-import { writeLabelCard } from './bitmap.js';
+import {
+  TIMER_HEIGHT,
+  TIMER_WIDTH,
+  renderTimerFrame,
+  writeLabelCard,
+} from './bitmap.js';
 import { codeValueAt, projectorCode, screenCode } from './analysis.js';
 
 const run = promisify(execFile);
@@ -39,12 +44,13 @@ export const OPTICAL_TIMELINE = {
   characterizeScreen: { start: 21, end: 27 },
   timing: { start: 27, end: 49 },
   check: { start: 49, end: 71 },
+  validation: { start: 71, end: 81 },
 } as const;
 
 export function opticalClipPaths(): { projector: string; screen: string } {
   return {
-    projector: resolveDataPath('optical-projector-v5.mkv'),
-    screen: resolveDataPath('optical-screen-v5.mkv'),
+    projector: resolveDataPath('optical-projector-v6.mkv'),
+    screen: resolveDataPath('optical-screen-v6.mkv'),
   };
 }
 
@@ -166,6 +172,13 @@ export function partialClipPath(outputPath: string): string {
   return outputPath.replace(/\.mkv$/, '.partial.mkv');
 }
 
+export function validationFrame(role: OpticalRole, localFrame: number): Uint8Array {
+  const frame = Math.max(0, Math.floor(localFrame));
+  const globalFrame = Math.round(OPTICAL_TIMELINE.validation.start * FPS_NUMBER) + frame;
+  const seconds = OPTICAL_TIMELINE.validation.start + frame / FPS_NUMBER;
+  return renderTimerFrame(role, seconds, globalFrame);
+}
+
 function signalRaw(role: OpticalRole): Buffer {
   const start = OPTICAL_TIMELINE.characterizeProjector.start;
   const end = OPTICAL_TIMELINE.check.end;
@@ -178,6 +191,17 @@ function signalRaw(role: OpticalRole): Buffer {
   return raw;
 }
 
+function validationRaw(role: OpticalRole): Buffer {
+  const duration = OPTICAL_TIMELINE.validation.end - OPTICAL_TIMELINE.validation.start;
+  const frames = Math.round(duration * FPS_NUMBER);
+  const frameSize = TIMER_WIDTH * TIMER_HEIGHT * 3;
+  const raw = Buffer.alloc(frames * frameSize);
+  for (let frame = 0; frame < frames; frame++) {
+    raw.set(validationFrame(role, frame), frame * frameSize);
+  }
+  return raw;
+}
+
 async function buildCodedClip(
   role: OpticalRole,
   introPath: string,
@@ -185,8 +209,11 @@ async function buildCodedClip(
 ): Promise<void> {
   const rawPath = outputPath.replace(/\.mkv$/, '.signal.gray');
   const signalPath = outputPath.replace(/\.mkv$/, '.signal.mkv');
+  const validationRawPath = outputPath.replace(/\.mkv$/, '.validation.rgb');
+  const validationPath = outputPath.replace(/\.mkv$/, '.validation.mkv');
   const partialPath = partialClipPath(outputPath);
   writeFileSync(rawPath, signalRaw(role));
+  writeFileSync(validationRawPath, validationRaw(role));
   try {
     await run('ffmpeg', [
       '-y', '-hide_banner', '-loglevel', 'error',
@@ -200,19 +227,36 @@ async function buildCodedClip(
 
     await run('ffmpeg', [
       '-y', '-hide_banner', '-loglevel', 'error',
-      '-i', introPath, '-i', signalPath,
+      '-f', 'rawvideo', '-pixel_format', 'rgb24',
+      '-video_size', `${TIMER_WIDTH}x${TIMER_HEIGHT}`, '-framerate', FPS,
+      '-i', validationRawPath,
+      '-vf', `scale=${W}:${H}:flags=neighbor,format=yuv420p`,
+      '-c:v', 'libx264', '-crf', '12', '-g', '1', '-pix_fmt', 'yuv420p',
+      validationPath,
+    ], { maxBuffer: 16 << 20 });
+
+    await run('ffmpeg', [
+      '-y', '-hide_banner', '-loglevel', 'error',
+      '-i', introPath, '-i', signalPath, '-i', validationPath,
       '-filter_complex',
       `[0:v]trim=start=0:end=${OPTICAL_TIMELINE.characterizeProjector.start},` +
         `setpts=PTS-STARTPTS[intro];` +
         `[1:v]setpts=PTS-STARTPTS[signal];` +
-        `[intro][signal]concat=n=2:v=1:a=0[v]`,
+        `[2:v]setpts=PTS-STARTPTS[validation];` +
+        `[intro][signal][validation]concat=n=3:v=1:a=0[v]`,
       '-map', '[v]',
       '-c:v', 'libx264', '-crf', '12', '-g', '1', '-pix_fmt', 'yuv420p',
       partialPath,
     ], { maxBuffer: 16 << 20 });
     renameSync(partialPath, outputPath);
   } finally {
-    for (const temporary of [rawPath, signalPath, partialPath]) {
+    for (const temporary of [
+      rawPath,
+      signalPath,
+      validationRawPath,
+      validationPath,
+      partialPath,
+    ]) {
       try { unlinkSync(temporary); } catch { /* already absent */ }
     }
   }

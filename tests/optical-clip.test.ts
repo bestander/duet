@@ -7,13 +7,14 @@ import {
   opticalClipPaths,
   partialClipPath,
   signalLumaAt,
+  validationFrame,
 } from '../src/optical/clip.js';
 
 describe('coded optical clips', () => {
-  it('uses stable distinct v5 paths', () => {
+  it('uses stable distinct v6 paths', () => {
     const paths = opticalClipPaths();
-    assert.match(paths.projector, /optical-projector-v5\.mkv$/);
-    assert.match(paths.screen, /optical-screen-v5\.mkv$/);
+    assert.match(paths.projector, /optical-projector-v6\.mkv$/);
+    assert.match(paths.screen, /optical-screen-v6\.mkv$/);
     assert.notEqual(paths.projector, paths.screen);
   });
 
@@ -33,6 +34,7 @@ describe('coded optical clips', () => {
       OPTICAL_TIMELINE.timing.end - OPTICAL_TIMELINE.timing.start,
       OPTICAL_TIMELINE.check.end - OPTICAL_TIMELINE.check.start,
     );
+    assert.deepEqual(OPTICAL_TIMELINE.validation, { start: 71, end: 81 });
   });
 
   it('limits projector stimulus below screen stimulus', () => {
@@ -53,5 +55,13 @@ describe('coded optical clips', () => {
       signalLumaAt('projector', timing),
       signalLumaAt('screen', timing),
     );
+  });
+
+  it('renders role-specific validation frames on the same timeline', () => {
+    const projector = validationFrame('projector', 12);
+    const screen = validationFrame('screen', 12);
+    assert.equal(projector.length, screen.length);
+    assert.notDeepEqual(projector, screen);
+    assert.notDeepEqual(projector, validationFrame('projector', 13));
   });
 });
