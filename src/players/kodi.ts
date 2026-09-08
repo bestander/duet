@@ -23,9 +23,9 @@ export function explainNetworkError(e: unknown): string {
         'Standard or higher to see it.)';
     case 'EHOSTUNREACH':
       return 'host unreachable -- wrong address, or the two devices are on ' +
-        'different networks. Try `sauna discover`.';
+        'different networks. Try `duet discover`.';
     case 'ENOTFOUND':
-      return 'name does not resolve. Try the numeric IP, or `sauna discover`.';
+      return 'name does not resolve. Try the numeric IP, or `duet discover`.';
     case 'ETIMEDOUT':
     case 'UND_ERR_CONNECT_TIMEOUT':
       return 'timed out -- the host did not answer. Often wifi client isolation ' +
@@ -164,7 +164,7 @@ export class KodiPlayer implements Player {
   async osd(text: string, ms = 6000): Promise<void> {
     try {
       await this.rpc('GUI.ShowNotification', {
-        title: 'sauna',
+        title: 'duet',
         message: text,
         displaytime: ms,
       });

@@ -1,6 +1,6 @@
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join } from 'node:path';
 import { ensureClientId } from './plex/client.js';
 
 export interface PlexConfig {
@@ -67,14 +67,28 @@ export interface TranscodeConfig {
   suffix?: string;
 }
 
-const PATH = join(homedir(), '.config', 'sauna-vlc', 'config.json');
+const CONFIG_DIR = join(homedir(), '.config', 'duet');
+/** Previous project name; read config and cached clips from here on upgrade. */
+export const LEGACY_CONFIG_DIR = join(homedir(), '.config', 'sauna-vlc');
+const PATH = join(CONFIG_DIR, 'config.json');
+const LEGACY_PATH = join(LEGACY_CONFIG_DIR, 'config.json');
 
 export function configPath(): string { return PATH; }
-export function configDir(): string { return dirname(PATH); }
+export function configDir(): string { return CONFIG_DIR; }
+
+/** Prefer the new config dir; fall back to a file in the old one if present. */
+export function resolveDataPath(filename: string): string {
+  const path = join(CONFIG_DIR, filename);
+  if (existsSync(path)) return path;
+  const legacy = join(LEGACY_CONFIG_DIR, filename);
+  if (existsSync(legacy)) return legacy;
+  return path;
+}
 
 export function load(): Config {
+  const path = existsSync(PATH) ? PATH : (existsSync(LEGACY_PATH) ? LEGACY_PATH : PATH);
   try {
-    const raw = JSON.parse(readFileSync(PATH, 'utf8')) as Partial<Config>;
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<Config>;
     const c: Config = { offsets: {}, ...raw };
     c.plexClientId = ensureClientId(c.plexClientId);
     return c;
@@ -84,6 +98,6 @@ export function load(): Config {
 }
 
 export function save(c: Config): void {
-  mkdirSync(dirname(PATH), { recursive: true });
+  mkdirSync(CONFIG_DIR, { recursive: true });
   writeFileSync(PATH, JSON.stringify(c, null, 2) + '\n');
 }

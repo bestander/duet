@@ -52,12 +52,12 @@ const num = (v: unknown, d: number): number => {
 };
 
 const USAGE = `
-sauna -- synchronized dual-screen playback
+duet -- synchronized dual-screen playback
 
-  sauna
+  duet
       Interactive menu: choose a movie, calibrate the second screen, play.
 
-  sauna play <file.mkv> --kodi <host> [options]
+  duet play <file.mkv> --kodi <host> [options]
       Serve the file over HTTP, have Kodi on the projector pull it, mirror a
       muted local mpv onto the AirPlay'd monitor, and keep the two in sync.
 
@@ -78,61 +78,61 @@ sauna -- synchronized dual-screen playback
       --windowed           do not fullscreen the slave (handy while developing)
       --no-log             skip the CSV drift log
 
-  sauna discover
+  duet discover
       Find the projector and any AirPlay screens on the network via Bonjour,
       then report which control ports are actually listening.
 
-  sauna screentest <file> --screen <n> [--seconds <n>]
+  duet screentest <file> --screen <n> [--seconds <n>]
       Play only the local slave on a chosen display and report frame health.
       Isolates the AirPlay path from the sync loop, and compares frame-timing
       modes so judder can be told apart from real dropped frames.
 
-  sauna airplay-stats [--seconds <n>]
+  duet airplay-stats [--seconds <n>]
       Read macOS's own AirPlay pipeline counters, which separate encoder stalls
       from transport back-pressure. Run it while something is mirroring.
 
-  sauna cameras
+  duet cameras
       List Mac cameras ffmpeg can open (built-in, Continuity Camera, USB).
 
-  sauna displays
+  duet displays
       List the displays macOS currently has, with the --screen index for each.
 
-  sauna optical [--camera <index|name>] [--kodi <host>] [--screen <n>]
+  duet optical [--camera <index|name>] [--kodi <host>] [--screen <n>]
       Calibrate the on-screen offset with the Mac camera. Writes the same
       per-receiver constant as Sync playback devices. --selftest checks the correlator
       with a synthetic delay (no camera).
 
-  sauna probe --kodi <host>
+  duet probe --kodi <host>
       Check that Kodi answers and report its version.
 
-  sauna sim [--skew <ppm>] [--latency <ms>] [--offset <ms>]
+  duet sim [--skew <ppm>] [--latency <ms>] [--offset <ms>]
       Run the controller against two simulated players. No hardware needed.
       --stall-every <s> --stall-for <s> freezes the master periodically, to
       exercise stall mirroring.
 
-  sauna selftest <file> [--seconds <n>]
+  duet selftest <file> [--seconds <n>]
       Sync two real mpv windows on this Mac: one reads the file directly, the
       other pulls it over HTTP from our own media server. Exercises everything
       except the projector -- mpv IPC, exact seeking, rate control, range
       requests, the estimator and the controller.
 
-  sauna plex sign-in
+  duet plex sign-in
       Open plex.tv in your browser to sign in (Google, Apple, and 2FA all work).
-      Stores an auth token in ~/.config/sauna-vlc/config.json.
+      Stores an auth token in ~/.config/duet/config.json.
 
-  sauna plex sign-out
+  duet plex sign-out
       Remove the stored Plex token.
 
-  sauna plex servers
+  duet plex servers
       List Plex servers available to this account.
 
-  sauna plex search [--server <name>] [--refresh] [query]
+  duet plex search [--server <name>] [--refresh] [query]
       Search movies using the local library cache (refresh pulls from Plex).
 
-  sauna plex download <ratingKey> [--server <name>] [--part-key <key>]
+  duet plex download <ratingKey> [--server <name>] [--part-key <key>]
       Download a movie to the Plex download folder and print the local path.
 
-  sauna nettest [--kodi <host>] [--screen <n>] [--height <p>] [--seconds <n>] [--skip-airplay]
+  duet nettest [--kodi <host>] [--screen <n>] [--height <p>] [--seconds <n>] [--skip-airplay]
       Check Mac wifi band, Kodi RPC latency, HTTP pull throughput, AirPlay
       health, and (when mirroring) both streams at once. Uses a synthetic
       540p clip by default (--height 540).
@@ -226,11 +226,11 @@ async function plexCmd(args: Args): Promise<void> {
   if (!sub || sub === 'help') {
     console.log(`
 Plex commands:
-  sauna plex sign-in
-  sauna plex sign-out
-  sauna plex servers
-  sauna plex search [--server <name>] [--refresh] [query]
-  sauna plex download <ratingKey> [--server <name>] [--part-key <key>]
+  duet plex sign-in
+  duet plex sign-out
+  duet plex servers
+  duet plex search [--server <name>] [--refresh] [query]
+  duet plex download <ratingKey> [--server <name>] [--part-key <key>]
 `);
     return;
   }
@@ -250,7 +250,7 @@ Plex commands:
   }
   if (sub === 'download') {
     const ratingKey = args._[2];
-    if (!ratingKey) throw new Error('usage: sauna plex download <ratingKey>');
+    if (!ratingKey) throw new Error('usage: duet plex download <ratingKey>');
     await plexDownload({
       ratingKey,
       server: typeof args.server === 'string' ? args.server : undefined,
@@ -288,7 +288,7 @@ async function probe(args: Args): Promise<void> {
           '  Open Kodi on the projector and leave it in the foreground, then in\n' +
           '  Settings > System raise the settings level to Standard, and in\n' +
           '  Settings > Services > Control enable all three remote-control options.'
-        : '\n  Nothing answered. Run `sauna discover` to find the right address.',
+        : '\n  Nothing answered. Run `duet discover` to find the right address.',
     );
     process.exitCode = 1;
     return;
@@ -308,7 +308,7 @@ async function airplayStats(args: Args): Promise<void> {
 
 async function screentest(args: Args): Promise<void> {
   const file = args._[1];
-  if (!file) throw new Error('usage: sauna screentest <file> --screen <n>');
+  if (!file) throw new Error('usage: duet screentest <file> --screen <n>');
   const path = resolve(file);
   if (!existsSync(path)) throw new Error(`No such file: ${path}`);
   const screen = num(args.screen, 1);
@@ -382,7 +382,7 @@ async function camerasCmd(): Promise<void> {
   }
   console.log(`${cams.length} camera${cams.length === 1 ? '' : 's'}:\n`);
   for (const c of cams) console.log(`  [${c.index}]  ${c.name}`);
-  console.log('\n  sauna optical --camera 0');
+  console.log('\n  duet optical --camera 0');
   console.log('  Continuity Camera appears here when the iPhone is unlocked nearby.');
 }
 
@@ -542,7 +542,7 @@ async function discover(): Promise<void> {
     console.log(`    ${h.ip}`);
     console.log(`    ${portList(h)}`);
     if (h.ports.has(SIGNATURE_PORTS.kodiHttp)) {
-      console.log(`    ready:  npm run sauna -- play <file> --kodi ${h.ip}`);
+      console.log(`    ready:  npm run duet -- play <file> --kodi ${h.ip}`);
     } else {
       console.log('    Kodi is not listening. Open Kodi on the projector, raise the settings');
       console.log('    level to Standard, and enable Settings > Services > Control.');
@@ -619,7 +619,7 @@ async function sim(args: Args): Promise<void> {
 
 async function selftest(args: Args): Promise<void> {
   const file = args._[1];
-  if (!file) throw new Error('usage: sauna selftest <file>');
+  if (!file) throw new Error('usage: duet selftest <file>');
   const path = resolve(file);
   if (!existsSync(path)) throw new Error(`No such file: ${path}`);
 
@@ -632,14 +632,14 @@ async function selftest(args: Args): Promise<void> {
     source: path,
     fullscreen: false,
     audio: false,
-    title: 'sauna MASTER (local file)',
+    title: 'duet MASTER (local file)',
     extraArgs: ['--geometry=640x360+40+80', '--ontop=no'],
   });
   const slave = new MpvPlayer({
     source: server.url,
     fullscreen: false,
     audio: false,
-    title: 'sauna SLAVE (over HTTP)',
+    title: 'duet SLAVE (over HTTP)',
     extraArgs: ['--geometry=640x360+700+80', '--ontop=no'],
   });
 
@@ -668,7 +668,7 @@ async function selftest(args: Args): Promise<void> {
 
 async function play(args: Args): Promise<void> {
   const file = args._[1];
-  if (!file) throw new Error('usage: sauna play <file> --kodi <host>');
+  if (!file) throw new Error('usage: duet play <file> --kodi <host>');
   const path = resolve(file);
   if (!existsSync(path)) throw new Error(`No such file: ${path}`);
 

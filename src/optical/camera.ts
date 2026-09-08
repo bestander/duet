@@ -47,7 +47,7 @@ export async function captureCameraSnapshot(cameraIndex: number, dest?: string):
 
 const CAMERA_HELP =
   'macOS blocked the camera. System Settings → Privacy & Security → Camera, ' +
-  'and enable the app running sauna (Terminal, iTerm, Cursor, …).';
+  'and enable Terminal, iTerm, Cursor, or whichever app you use to run duet.';
 
 export async function listCameras(): Promise<Camera[]> {
   let stderr = '';
@@ -92,12 +92,12 @@ export function resolveCamera(spec: string | undefined, cameras: Camera[]): Came
   if (Number.isInteger(asNum) && asNum >= 0) {
     const byIndex = cameras.find((c) => c.index === asNum);
     if (byIndex) return byIndex;
-    throw new Error(`no camera index ${spec}. Run sauna cameras.`);
+    throw new Error(`no camera index ${spec}. Run duet cameras.`);
   }
   const lower = spec.toLowerCase();
   const byName = cameras.find((c) => c.name.toLowerCase().includes(lower));
   if (byName) return byName;
-  throw new Error(`no camera matching "${spec}". Run sauna cameras.`);
+  throw new Error(`no camera matching "${spec}". Run duet cameras.`);
 }
 
 export async function captureGray(

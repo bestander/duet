@@ -50,7 +50,7 @@ export class MpvPlayer implements Player {
   private unregister?: () => void;
 
   constructor(private opts: MpvOptions) {
-    this.sockPath = join(tmpdir(), `sauna-mpv-${process.pid}-${Date.now()}.sock`);
+    this.sockPath = join(tmpdir(), `duet-mpv-${process.pid}-${Date.now()}.sock`);
   }
 
   async start(): Promise<void> {

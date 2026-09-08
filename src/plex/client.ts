@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { PlexUser } from './types.js';
 
-const PRODUCT = 'sauna-vlc';
+const PRODUCT = 'duet';
 
 const JSON_ACCEPT = { Accept: 'application/json' } as const;
 
@@ -16,7 +16,7 @@ export function plexHeaders(clientId: string, extra: Record<string, string> = {}
     'X-Plex-Product': PRODUCT,
     'X-Plex-Platform': process.platform === 'darwin' ? 'macOS' : process.platform,
     'X-Plex-Device': 'Desktop',
-    'X-Plex-Device-Name': 'sauna-vlc',
+    'X-Plex-Device-Name': 'duet',
     'X-Plex-Version': '0.1.0',
     Accept: 'application/json',
     ...extra,

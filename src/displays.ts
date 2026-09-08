@@ -29,7 +29,7 @@ interface RawScreen {
  *
  * An AirPlay receiver only appears here once the user has started mirroring or
  * extending from Control Center -- there is no public API to initiate AirPlay,
- * so sauna cannot do it for them.
+ * so duet cannot do it for them.
  */
 export async function listDisplays(): Promise<Display[]> {
   let stdout: string;
@@ -74,7 +74,7 @@ export function describeDisplays(ds: Display[]): string {
 }
 
 export const AIRPLAY_HELP = `
-sauna cannot start AirPlay for you -- macOS exposes no API for it. Start it by
+duet cannot start AirPlay for you -- macOS exposes no API for it. Start it by
 hand, then re-run:
 
   Control Center -> Screen Mirroring -> MB16AWP-F514188B

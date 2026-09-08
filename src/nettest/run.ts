@@ -92,7 +92,7 @@ async function startNettestMpv(screen: number, file: string): Promise<MpvPlayer>
     screen,
     audio: false,
     fullscreen: true,
-    title: 'sauna network test',
+    title: 'duet network test',
     extraArgs: ['--keepaspect=no', '--no-border'],
   });
   await mpv.start();

@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { resolveDataPath } from '../config.js';
 import { writeLabelCard } from './bitmap.js';
 
 const run = promisify(execFile);
@@ -23,7 +23,7 @@ const H = 720;
 const FPS = '24000/1001';
 
 export function opticalClipPath(): string {
-  return join(homedir(), '.config', 'sauna-vlc', 'optical-ladder-v4.mkv');
+  return resolveDataPath('optical-ladder-v4.mkv');
 }
 
 function ffmpegError(e: unknown): Error {

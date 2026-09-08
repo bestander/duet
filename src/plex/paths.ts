@@ -1,7 +1,7 @@
-import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { configDir } from '../config.js';
 
-export const CONFIG_DIR = join(homedir(), '.config', 'sauna-vlc');
+export const CONFIG_DIR = configDir();
 
 export function movieCachePath(): string {
   return join(CONFIG_DIR, 'plex-movie-cache.json');

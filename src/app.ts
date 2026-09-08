@@ -1000,7 +1000,7 @@ async function testNetwork(c: Config): Promise<void> {
 
 export async function runApp(): Promise<void> {
   if (!process.stdin.isTTY) {
-    console.error('The menu needs an interactive terminal. Use `sauna play ...` instead.');
+    console.error('The menu needs an interactive terminal. Use `duet play ...` instead.');
     process.exitCode = 1;
     return;
   }
@@ -1033,7 +1033,7 @@ export async function runApp(): Promise<void> {
         { label: 'Quit', value: 'quit' },
       ];
 
-      const title = `sauna\n${dim(c.kodiHost ? `projector ${c.kodiHost}` : 'projector not yet found')}`;
+      const title = `duet\n${dim(c.kodiHost ? `projector ${c.kodiHost}` : 'projector not yet found')}`;
       const choice = await select(title, items, { footer: '↑↓ move · enter select · q quit' });
 
       if (choice === null || choice === 'quit') return;

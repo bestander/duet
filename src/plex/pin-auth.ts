@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { sleep } from '../clock.js';
 import { plexHeaders, type PlexUser } from './client.js';
 
-const PRODUCT = 'sauna-vlc';
+const PRODUCT = 'duet';
 
 export interface PlexPin {
   id: number;

@@ -64,7 +64,7 @@ describe('plex library', () => {
   });
 
   it('getCachedMovies writes and reuses cache', async () => {
-    const cachePath = join(mkdtempSync(join(tmpdir(), 'sauna-plex-')), 'cache.json');
+    const cachePath = join(mkdtempSync(join(tmpdir(), 'duet-plex-')), 'cache.json');
     let call = 0;
     mock.method(globalThis, 'fetch', async () => {
       call++;

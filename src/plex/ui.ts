@@ -21,7 +21,7 @@ async function signInBrowser(c: Config): Promise<Config> {
   console.log(bold('Plex sign in') + '\n');
   console.log('  A browser window will open at plex.tv.');
   console.log(dim('  Sign in there (Google, Apple, or email — 2FA is fine).'));
-  console.log(dim('  Your token is stored in ~/.config/sauna-vlc/config.json\n'));
+  console.log(dim('  Your token is stored in ~/.config/duet-vlc/config.json\n'));
 
   let authUrl = '';
   const busy = showBusy('Waiting for Plex', [

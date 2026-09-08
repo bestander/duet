@@ -25,7 +25,7 @@ export async function plexSignIn(): Promise<void> {
 
 export async function plexServers(): Promise<void> {
   const c = cfgStore.load();
-  if (!c.plex?.token) throw new Error('not signed in — run: sauna plex sign-in');
+  if (!c.plex?.token) throw new Error('not signed in — run: duet plex sign-in');
   const registry = new PlexRegistry();
   const servers = await registry.load(c.plex.token, c.plexClientId!);
   if (servers.length === 0) {
@@ -44,7 +44,7 @@ export async function plexSearch(opts: {
   refresh?: boolean;
 }): Promise<void> {
   const c = cfgStore.load();
-  if (!c.plex?.token) throw new Error('not signed in — run: sauna plex sign-in');
+  if (!c.plex?.token) throw new Error('not signed in — run: duet plex sign-in');
   const registry = new PlexRegistry();
   const servers = await registry.load(c.plex.token, c.plexClientId!);
   const serverName = opts.server ?? c.plex.lastServer ?? servers[0]?.name;
@@ -72,7 +72,7 @@ export async function plexDownload(opts: {
   partKey?: string;
 }): Promise<string> {
   const c = cfgStore.load();
-  if (!c.plex?.token) throw new Error('not signed in — run: sauna plex sign-in');
+  if (!c.plex?.token) throw new Error('not signed in — run: duet plex sign-in');
   const registry = new PlexRegistry();
   const servers = await registry.load(c.plex.token, c.plexClientId!);
   const serverName = opts.server ?? c.plex.lastServer ?? servers[0]?.name;
@@ -81,7 +81,7 @@ export async function plexDownload(opts: {
 
   const movies = await listCachedMovies(server, '', { forceRefresh: false, cacheMaxAgeMs: c.plex.cacheMaxAgeMs ?? 0 });
   const movie = movies.find((m) => m.ratingKey === opts.ratingKey);
-  if (!movie) throw new Error(`ratingKey ${opts.ratingKey} not in cache — run: sauna plex search --refresh`);
+  if (!movie) throw new Error(`ratingKey ${opts.ratingKey} not in cache — run: duet plex search --refresh`);
 
   let part = movie.media[0];
   if (opts.partKey) {

@@ -21,7 +21,7 @@ export interface FakeOptions {
 
 /**
  * A simulated player, so the controller can be developed and tuned without
- * touching the projector. `sauna sim` runs two of these against each other.
+ * touching the projector. `duet sim` runs two of these against each other.
  */
 export class FakePlayer implements Player {
   readonly name: string;

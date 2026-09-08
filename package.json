@@ -1,12 +1,12 @@
 {
-  "name": "sauna-vlc",
+  "name": "duet",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "description": "Synchronized dual-screen playback: Nebula Mars 3 (master) + AirPlay'd portable monitor (slave)",
-  "bin": { "sauna": "./bin/sauna.js" },
+  "bin": { "duet": "./bin/duet.js" },
   "scripts": {
-    "sauna": "tsx src/cli.ts",
+    "duet": "tsx src/cli.ts",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --import tsx --test tests/**/*.test.ts"
