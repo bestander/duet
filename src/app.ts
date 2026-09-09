@@ -33,7 +33,7 @@ import { fmtTime, now } from './clock.js';
 import { driftBar } from './session.js';
 import { pickPlexFile, signOut } from './plex/ui.js';
 import { runNetworkTest, formatNettestReport } from './nettest/run.js';
-import { resolvePlaybackFile } from './prepare.js';
+import { resolvePlaybackFile, resolvePlaybackTracks } from './prepare.js';
 import { mirrorScaleHeight, describeMirrorScale } from './mirror.js';
 import { discoverKodiHosts, pingKodiHost, saveKodiHost } from './kodi-discover.js';
 
@@ -599,6 +599,16 @@ async function startMoviePlayback(
       prog.failActive('Cancelled');
       return;
     }
+
+    const resolvedTracks = await resolvePlaybackTracks(playFile, {
+      onProgress: (d) => prog.detail('prepare', d),
+      suspendUi: () => prog.stop(),
+      resumeUi: () => prog.start(),
+    });
+    if (!resolvedTracks) {
+      prog.failActive('Cancelled');
+      return;
+    }
     prog.done('prepare', basename(playFile));
 
     prog.go('devices', 'Scanning ...');
@@ -630,6 +640,8 @@ async function startMoviePlayback(
           screen: plan.display.index,
           offsetMs: c.offsets[plan.display.name] ?? 0,
           mirrorHeight,
+          tracks: resolvedTracks.choice,
+          mediaTracks: resolvedTracks.media,
           logPath: `logs/drift-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`,
           onProgress: (m) => prog.detail('playback', m),
         });
@@ -666,6 +678,8 @@ async function startMoviePlayback(
           kodiPort: c.kodiPort,
           kodiUser: c.kodiUser,
           kodiPass: c.kodiPass,
+          tracks: resolvedTracks.choice,
+          mediaTracks: resolvedTracks.media,
           onProgress: (m) => prog.detail('playback', m),
         });
         prog.done('playback');
@@ -685,6 +699,8 @@ async function startMoviePlayback(
           mode: 'screen',
           screen: plan.display.index,
           mirrorHeight,
+          tracks: resolvedTracks.choice,
+          mediaTracks: resolvedTracks.media,
           onProgress: (m) => prog.detail('playback', m),
         });
         prog.done('playback', mirrorNote);

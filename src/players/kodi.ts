@@ -125,6 +125,30 @@ export class KodiPlayer implements Player {
   }
 
   /** Hand Kodi the URL and let it do the pulling. This is the whole "push" step. */
+  async getAudioStreams(): Promise<Array<{ index: number; language: string; name: string }>> {
+    const r = await this.rpc<{ audiostreams: Array<{ index: number; language: string; name: string }> }>(
+      'Player.GetProperties',
+      { playerid: await this.id(), properties: ['audiostreams'] },
+    );
+    return r.audiostreams ?? [];
+  }
+
+  async getSubtitleStreams(): Promise<Array<{ index: number; language: string; name: string }>> {
+    const r = await this.rpc<{ subtitlestreams: Array<{ index: number; language: string; name: string }> }>(
+      'Player.GetProperties',
+      { playerid: await this.id(), properties: ['subtitlestreams'] },
+    );
+    return r.subtitlestreams ?? [];
+  }
+
+  async setAudioStream(index: number): Promise<void> {
+    await this.rpc('Player.SetAudioStream', { playerid: await this.id(), stream: index });
+  }
+
+  async setSubtitleStream(index: number): Promise<void> {
+    await this.rpc('Player.SetSubtitle', { playerid: await this.id(), subtitle: index });
+  }
+
   async open(url: string, startAt = 0): Promise<void> {
     await this.rpc('Player.Open', { item: { file: url } });
     // Kodi needs a moment to spin up a player before it will answer about it.

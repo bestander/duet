@@ -3,6 +3,13 @@ import { KodiPlayer } from './players/kodi.js';
 import { MpvPlayer } from './players/mpv.js';
 import { Session } from './session.js';
 import { onShutdown } from './shutdown.js';
+import {
+  kodiStreamIndex,
+  mpvTrackId,
+  probeTracks,
+  type MediaTracks,
+  type PlaybackTracks,
+} from './tracks.js';
 
 export type PlaybackMode = 'both' | 'projector' | 'screen';
 
@@ -28,6 +35,9 @@ export interface PlaybackOptions {
   /** Scale second-screen mpv to this height; omit for native. */
   mirrorHeight?: number;
   onProgress?: (msg: string) => void;
+  tracks?: PlaybackTracks;
+  /** Pre-probed tracks for the main file; probed on demand when omitted. */
+  mediaTracks?: MediaTracks;
 }
 
 interface PlaybackBase {
@@ -64,6 +74,48 @@ export function playbackSources(
   };
 }
 
+async function resolveMediaTracks(o: PlaybackOptions): Promise<MediaTracks | undefined> {
+  if (o.mediaTracks) return o.mediaTracks;
+  if (!o.tracks) return undefined;
+  try {
+    return await probeTracks(o.file);
+  } catch {
+    return undefined;
+  }
+}
+
+async function applyKodiTracks(
+  kodi: KodiPlayer,
+  media: MediaTracks | undefined,
+  tracks: PlaybackTracks | undefined,
+): Promise<void> {
+  if (!media || !tracks) return;
+  if (tracks.audio !== undefined) {
+    const streams = await kodi.getAudioStreams();
+    await kodi.setAudioStream(kodiStreamIndex(media.audio, tracks.audio, streams));
+  }
+  if (tracks.subtitle !== undefined) {
+    if (tracks.subtitle === null) await kodi.setSubtitleStream(-1);
+    else {
+      const streams = await kodi.getSubtitleStreams();
+      await kodi.setSubtitleStream(kodiStreamIndex(media.subtitles, tracks.subtitle, streams));
+    }
+  }
+}
+
+function mpvTrackOptions(
+  media: MediaTracks | undefined,
+  tracks: PlaybackTracks | undefined,
+): { audioId?: number; subtitleId?: number | 'no' } {
+  if (!media || !tracks) return {};
+  const audioId = mpvTrackId(media, tracks, 'audio');
+  const subtitleId = mpvTrackId(media, tracks, 'subtitle');
+  return {
+    audioId: audioId === 'no' ? undefined : audioId,
+    subtitleId,
+  };
+}
+
 export async function startPlayback(o: PlaybackOptions & { mode?: 'both' | undefined }): Promise<BothPlayback>;
 export async function startPlayback(o: PlaybackOptions & { mode: 'projector' }): Promise<ProjectorPlayback>;
 export async function startPlayback(o: PlaybackOptions & { mode: 'screen' }): Promise<ScreenPlayback>;
@@ -72,6 +124,8 @@ export async function startPlayback(o: PlaybackOptions): Promise<Playback> {
   const say = o.onProgress ?? ((): void => {});
   const scaleHeight = o.mirrorHeight;
   const sources = playbackSources(o);
+  const media = await resolveMediaTracks(o);
+  const mpvTracks = mpvTrackOptions(media, o.tracks);
 
   if (mode === 'screen') {
     say('Starting local mpv ...');
@@ -82,6 +136,7 @@ export async function startPlayback(o: PlaybackOptions): Promise<Playback> {
       audio: true,
       fullscreen: o.windowed !== true,
       scaleHeight,
+      ...mpvTracks,
     });
     await mpv.start();
     return {
@@ -109,6 +164,7 @@ export async function startPlayback(o: PlaybackOptions): Promise<Playback> {
 
   say('Opening on the projector ...');
   await kodi.open(server.url, o.startAt ?? 0);
+  await applyKodiTracks(kodi, media, o.tracks);
   await kodi.pause();
 
   if (mode === 'projector') {
@@ -131,6 +187,7 @@ export async function startPlayback(o: PlaybackOptions): Promise<Playback> {
     audio: false,
     fullscreen: o.windowed !== true,
     scaleHeight,
+    subtitleId: mpvTracks.subtitleId,
   });
   await mpv.start();
 

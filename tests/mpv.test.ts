@@ -4,6 +4,7 @@ import {
   absoluteSeekSeconds,
   displayArgs,
   fullscreenTransition,
+  trackArgs,
   videoFilterArgs,
 } from '../src/players/mpv.js';
 
@@ -36,5 +37,10 @@ describe('mpv fullscreen startup', () => {
     assert.deepEqual(videoFilterArgs({ scaleHeight: 540 }), [
       '--vf=scale=-2:540:force_original_aspect_ratio=decrease',
     ]);
+  });
+
+  it('passes selected audio and subtitle tracks', () => {
+    assert.deepEqual(trackArgs({ audioId: 2, subtitleId: 5 }), ['--aid=2', '--sid=5']);
+    assert.deepEqual(trackArgs({ subtitleId: 'no' }), ['--sid=no']);
   });
 });

@@ -25,6 +25,10 @@ export interface MpvOptions {
   videoSync?: string;
   /** Scale output to this height (width follows aspect ratio). */
   scaleHeight?: number;
+  /** mpv --aid */
+  audioId?: number;
+  /** mpv --sid, or 'no' to disable. */
+  subtitleId?: number | 'no';
 }
 
 export function fullscreenTransition(
@@ -55,6 +59,16 @@ export function videoFilterArgs(
     return [`--vf=scale=-2:${options.scaleHeight}:force_original_aspect_ratio=decrease`];
   }
   return [];
+}
+
+export function trackArgs(
+  options: Pick<MpvOptions, 'audioId' | 'subtitleId'>,
+): string[] {
+  const args: string[] = [];
+  if (options.audioId !== undefined) args.push(`--aid=${options.audioId}`);
+  if (options.subtitleId === 'no') args.push('--sid=no');
+  else if (options.subtitleId !== undefined) args.push(`--sid=${options.subtitleId}`);
+  return args;
 }
 
 /**
@@ -111,6 +125,7 @@ export class MpvPlayer implements Player {
     if (o.audio === false || o.audio === undefined) args.push('--no-audio');
     if (o.title) args.push(`--title=${o.title}`);
     args.push(...videoFilterArgs(o));
+    args.push(...trackArgs(o));
     if (o.extraArgs) args.push(...o.extraArgs);
     args.push(...displayArgs(o));
     args.push('--', o.source);
