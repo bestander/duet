@@ -11,6 +11,7 @@ describe('latency submenu helpers', () => {
     assert.equal(shouldRewindTimer(58.9, 60), false);
     assert.equal(shouldRewindTimer(59.0, 60), true);
     assert.equal(shouldRewindTimer(NaN, 60), false);
+    assert.equal(shouldRewindTimer(0.8, 1.5), false);
   });
 
   it('applies a stored offset without writing config', () => {

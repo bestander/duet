@@ -53,6 +53,10 @@ export function displayArgs(
  * and accepts an arbitrary float `speed`. All fine sync correction happens
  * here; the master is never touched after start.
  */
+export function absoluteSeekSeconds(sec: number): number {
+  return Math.max(0, sec);
+}
+
 export class MpvPlayer implements Player {
   readonly name = 'mpv';
   readonly supportsRate = true;
@@ -205,7 +209,7 @@ export class MpvPlayer implements Player {
 
   async seek(sec: number): Promise<void> {
     // absolute+exact: decode to the precise frame rather than the nearest keyframe.
-    await this.command(['seek', sec, 'absolute+exact']);
+    await this.command(['seek', absoluteSeekSeconds(sec), 'absolute+exact']);
   }
 
   async osd(text: string, ms = 6000): Promise<void> {

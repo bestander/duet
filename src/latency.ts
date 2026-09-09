@@ -9,7 +9,7 @@ export const LATENCY_MENU = {
 } as const;
 
 export function shouldRewindTimer(masterPos: number, durationSec: number): boolean {
-  if (!Number.isFinite(masterPos) || !Number.isFinite(durationSec) || durationSec <= 1) {
+  if (!Number.isFinite(masterPos) || !Number.isFinite(durationSec) || durationSec < 5) {
     return false;
   }
   return masterPos >= durationSec - 1;

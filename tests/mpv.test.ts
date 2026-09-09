@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  absoluteSeekSeconds,
   displayArgs,
   fullscreenTransition,
 } from '../src/players/mpv.js';
@@ -21,5 +22,9 @@ describe('mpv fullscreen startup', () => {
     assert.deepEqual(displayArgs({ screen: 1, fullscreen: false }), [
       '--screen=1',
     ]);
+  });
+
+  it('does not wrap a negative absolute seek to EOF', () => {
+    assert.equal(absoluteSeekSeconds(-0.06), 0);
   });
 });

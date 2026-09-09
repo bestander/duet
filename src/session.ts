@@ -15,6 +15,14 @@ interface PlayerSample {
   rtt: number;
 }
 
+export function clampSeekTarget(sec: number, durationSec?: number): number {
+  const t = Math.max(0, sec);
+  if (durationSec !== undefined && Number.isFinite(durationSec) && durationSec > 1) {
+    return Math.min(t, durationSec - 0.05);
+  }
+  return t;
+}
+
 export type MasterTransportAction =
   | 'none'
   | 'pause-slave'
@@ -147,11 +155,11 @@ export class Session {
    * offset from it.
    */
   async seekBoth(target: number): Promise<void> {
-    const t = Math.max(0, this.duration ? Math.min(target, this.duration - 1) : target);
+    const t = clampSeekTarget(target, this.duration);
     this.holdUntil = now() + 2.5;
     await Promise.allSettled([
       this.o.master.seek(t),
-      this.o.slave.seek(t + this.offset),
+      this.o.slave.seek(clampSeekTarget(t + this.offset, this.duration)),
     ]);
     this.masterEst.reset();
     this.slaveEst.reset();
@@ -264,7 +272,7 @@ export class Session {
   async resync(): Promise<void> {
     const m = this.masterEst.fit();
     if (!m) return;
-    await this.o.slave.seek(m.posAt(now()) + this.offset);
+    await this.o.slave.seek(clampSeekTarget(m.posAt(now()) + this.offset, this.duration));
     this.slaveEst.reset();
     this.controller.reset();
     this.holdUntil = now() + 1.5;
@@ -274,7 +282,7 @@ export class Session {
     if (action.type === 'rate') {
       await this.o.slave.setRate(action.value).catch(() => {});
     } else if (action.type === 'seek') {
-      await this.o.slave.seek(action.to).catch(() => {});
+      await this.o.slave.seek(clampSeekTarget(action.to, this.duration)).catch(() => {});
       this.slaveEst.reset();
       this.controller.reset();
       // A seek needs time to land and refill the window before it is judged.
@@ -316,7 +324,7 @@ export class Session {
       } else if (transport === 'resume-slave') {
         this.masterExternallyPaused = false;
         if (Number.isFinite(m?.pos)) {
-          await this.o.slave.seek(m!.pos + this.offset).catch(() => {});
+          await this.o.slave.seek(clampSeekTarget(m!.pos + this.offset, this.duration)).catch(() => {});
         }
         await this.o.slave.play().catch(() => {});
         this.masterEst.reset();
