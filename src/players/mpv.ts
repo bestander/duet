@@ -41,8 +41,20 @@ export function displayArgs(
   if (options.fullscreen !== false) {
     if (options.screen !== undefined) args.push(`--fs-screen=${options.screen}`);
     args.push('--macos-geometry-calculation=whole');
+    // Native macOS fullscreen on AirPlay often tiles to half the panel.
+    // Borderless covering fullscreen still fills the display.
+    args.push('--no-native-fs', '--fullscreen=yes');
   }
   return args;
+}
+
+export function videoFilterArgs(
+  options: Pick<MpvOptions, 'scaleHeight'>,
+): string[] {
+  if (options.scaleHeight && options.scaleHeight > 0) {
+    return [`--vf=scale=-2:${options.scaleHeight}:force_original_aspect_ratio=decrease`];
+  }
+  return [];
 }
 
 /**
@@ -98,9 +110,7 @@ export class MpvPlayer implements Player {
     ];
     if (o.audio === false || o.audio === undefined) args.push('--no-audio');
     if (o.title) args.push(`--title=${o.title}`);
-    if (o.scaleHeight && o.scaleHeight > 0) {
-      args.push(`--vf=scale=-2:${o.scaleHeight}:force_original_aspect_ratio=decrease`);
-    }
+    args.push(...videoFilterArgs(o));
     if (o.extraArgs) args.push(...o.extraArgs);
     args.push(...displayArgs(o));
     args.push('--', o.source);
@@ -121,9 +131,19 @@ export class MpvPlayer implements Player {
     });
 
     await this.connectSocket();
+    await this.waitForVideoOutput();
     for (const fullscreen of fullscreenTransition(o.fullscreen)) {
       await this.setFullscreen(fullscreen);
-      if (!fullscreen) await sleep(0.15);
+      if (!fullscreen) await sleep(0.4);
+    }
+  }
+
+  private async waitForVideoOutput(): Promise<void> {
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      const w = await this.get_('osd-width').catch(() => 0);
+      if (typeof w === 'number' && w > 0) return;
+      await sleep(0.1);
     }
   }
 
@@ -201,8 +221,14 @@ export class MpvPlayer implements Player {
 
   /** Re-assert fullscreen on the configured display (macOS sometimes opens windowed). */
   async setFullscreen(on = true): Promise<void> {
+    await this.set_('macos-geometry-calculation', 'whole').catch(() => {});
+    await this.set_('native-fs', false).catch(() => {});
     if (this.opts.screen !== undefined) {
       await this.set_('fs-screen', this.opts.screen).catch(() => {});
+    }
+    if (on) {
+      await this.set_('fullscreen', false);
+      await sleep(0.4);
     }
     await this.set_('fullscreen', on);
   }
