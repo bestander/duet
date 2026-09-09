@@ -1,10 +1,15 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { renderTimerFrame } from '../src/optical/bitmap.js';
 import {
+  DRIFT_TIMER_SECONDS,
   OPTICAL_TIMELINE,
   PROJECTOR_LUMA,
   SCREEN_LUMA,
   VALIDATION_RUNNING_SECONDS,
+  driftTimerClipPaths,
+  driftTimerFrame,
+  driftTimerFrameCount,
   opticalClipPaths,
   partialClipPath,
   signalLumaAt,
@@ -91,6 +96,29 @@ describe('coded optical clips', () => {
     assert.deepEqual(
       validationFrameTiming(boundary),
       validationFrameTiming(boundary + 80),
+    );
+  });
+
+  it('uses stable 60-second drift-timer clip paths', () => {
+    const paths = driftTimerClipPaths();
+    assert.match(paths.projector, /optical-timer-projector-v1\.mkv$/);
+    assert.match(paths.screen, /optical-timer-screen-v1\.mkv$/);
+    assert.notEqual(paths.projector, paths.screen);
+  });
+
+  it('renders a running timer with no FREEZE hold', () => {
+    assert.equal(DRIFT_TIMER_SECONDS, 60);
+    const last = driftTimerFrameCount() - 1;
+    const fps = 24000 / 1001;
+    assert.notDeepEqual(driftTimerFrame('projector', 0), driftTimerFrame('screen', 0));
+    assert.notDeepEqual(driftTimerFrame('projector', 0), driftTimerFrame('projector', 1));
+    assert.deepEqual(
+      driftTimerFrame('projector', last),
+      renderTimerFrame('projector', last / fps, last, 'running'),
+    );
+    assert.notDeepEqual(
+      driftTimerFrame('projector', last),
+      renderTimerFrame('projector', last / fps, last, 'freeze'),
     );
   });
 });

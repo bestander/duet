@@ -119,7 +119,9 @@ npm run duet
 |---|---|
 | **Play movie** | Arrow-key file browser; plays with the saved per-receiver offset. Large 4K files can be re-encoded to a 1080p sidecar first. |
 | **Download from Plex** | Sign in, search a cached library, download locally, then play through the normal pipeline. |
+| **Test latency** | Submenu: sync playback devices, verify playback drift, and test the network. |
 | **Sync playback devices** | Find projector + second screen, then calibrate the on-screen offset (Mac camera or by-eye sweeping bar). |
+| **Verify playback drift** | Play looping 60-second timers on both screens with the saved offset and live correction. Does not save. |
 | **Test network** | 5 GHz check, Kodi latency, HTTP throughput, AirPlay health, and both streams under contention. |
 
 While you browse for a file, duet locates devices in the background. If the projector or second screen is missing when you press play, you get a checklist instead of an opaque failure.

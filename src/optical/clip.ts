@@ -34,6 +34,7 @@ const FPS_NUMBER = 24000 / 1001;
 export const PROJECTOR_LUMA = { low: 51, high: 153 } as const;
 export const SCREEN_LUMA = { low: 51, high: 217 } as const;
 export const VALIDATION_RUNNING_SECONDS = 6;
+export const DRIFT_TIMER_SECONDS = 60;
 
 export const OPTICAL_TIMELINE = {
   black: { start: 0, end: 2 },
@@ -52,6 +53,13 @@ export function opticalClipPaths(): { projector: string; screen: string } {
   return {
     projector: resolveDataPath('optical-projector-v8.mkv'),
     screen: resolveDataPath('optical-screen-v8.mkv'),
+  };
+}
+
+export function driftTimerClipPaths(): { projector: string; screen: string } {
+  return {
+    projector: resolveDataPath('optical-timer-projector-v1.mkv'),
+    screen: resolveDataPath('optical-timer-screen-v1.mkv'),
   };
 }
 
@@ -199,6 +207,15 @@ export function validationFrame(role: OpticalRole, localFrame: number): Uint8Arr
   return renderTimerFrame(role, seconds, frameNumber, state);
 }
 
+export function driftTimerFrameCount(): number {
+  return Math.round(DRIFT_TIMER_SECONDS * FPS_NUMBER);
+}
+
+export function driftTimerFrame(role: OpticalRole, localFrame: number): Uint8Array {
+  const frame = Math.max(0, Math.floor(localFrame));
+  return renderTimerFrame(role, frame / FPS_NUMBER, frame, 'running');
+}
+
 function signalRaw(role: OpticalRole): Buffer {
   const start = OPTICAL_TIMELINE.characterizeProjector.start;
   const end = OPTICAL_TIMELINE.check.end;
@@ -298,6 +315,62 @@ export async function ensureOpticalClips(
   try {
     await buildCodedClip('projector', intro, paths.projector);
     await buildCodedClip('screen', intro, paths.screen);
+  } catch (e) {
+    for (const path of [paths.projector, paths.screen]) {
+      try { unlinkSync(path); } catch { /* already absent */ }
+    }
+    throw ffmpegError(e);
+  }
+  return paths;
+}
+
+function driftTimerRaw(role: OpticalRole): Buffer {
+  const frames = driftTimerFrameCount();
+  const frameSize = TIMER_WIDTH * TIMER_HEIGHT * 3;
+  const raw = Buffer.alloc(frames * frameSize);
+  for (let frame = 0; frame < frames; frame++) {
+    raw.set(driftTimerFrame(role, frame), frame * frameSize);
+  }
+  return raw;
+}
+
+async function buildDriftTimerClip(role: OpticalRole, outputPath: string): Promise<void> {
+  const rawPath = outputPath.replace(/\.mkv$/, '.rgb');
+  const partialPath = partialClipPath(outputPath);
+  writeFileSync(rawPath, driftTimerRaw(role));
+  try {
+    await run('ffmpeg', [
+      '-y', '-hide_banner', '-loglevel', 'error',
+      '-f', 'rawvideo', '-pixel_format', 'rgb24',
+      '-video_size', `${TIMER_WIDTH}x${TIMER_HEIGHT}`, '-framerate', FPS,
+      '-i', rawPath,
+      '-vf', `scale=${W}:${H}:flags=neighbor,format=yuv420p`,
+      '-c:v', 'libx264', '-crf', '12', '-g', '1', '-pix_fmt', 'yuv420p',
+      partialPath,
+    ], { maxBuffer: 16 << 20 });
+    renameSync(partialPath, outputPath);
+  } finally {
+    for (const temporary of [rawPath, partialPath]) {
+      try { unlinkSync(temporary); } catch { /* already absent */ }
+    }
+  }
+}
+
+/** Build looping 60-second running-timer clips for the visual drift check. */
+export async function ensureDriftTimerClips(
+  onProgress?: (msg: string) => void,
+): Promise<OpticalClips> {
+  const paths = driftTimerClipPaths();
+  const valid = (path: string): boolean => {
+    try { return existsSync(path) && statSync(path).size > 10_000; } catch { return false; }
+  };
+  if (valid(paths.projector) && valid(paths.screen)) return paths;
+
+  mkdirSync(dirname(paths.projector), { recursive: true });
+  onProgress?.('Generating 60-second timer clips (once) ...');
+  try {
+    await buildDriftTimerClip('projector', paths.projector);
+    await buildDriftTimerClip('screen', paths.screen);
   } catch (e) {
     for (const path of [paths.projector, paths.screen]) {
       try { unlinkSync(path); } catch { /* already absent */ }

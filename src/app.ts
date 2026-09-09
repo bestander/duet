@@ -9,7 +9,8 @@ import {
 import { listDisplays, type Display } from './displays.js';
 import { browse, resolve as resolveSvc, probePort, scanSubnet, SIGNATURE_PORTS, type Host } from './discover.js';
 import { ensureCalibrationClip, haveFfmpeg, SWEEP_SECONDS } from './calibrate.js';
-import { ensureOpticalClips } from './optical/clip.js';
+import { ensureDriftTimerClips, ensureOpticalClips } from './optical/clip.js';
+import { LATENCY_MENU, driftCheckOffset, shouldRewindTimer } from './latency.js';
 import { listCameras, resolveCamera } from './optical/camera.js';
 import { confirmCameraFraming } from './optical/framing.js';
 import {
@@ -388,7 +389,12 @@ interface Scrub { target: number; repeats: number; lastAt: number }
  * gesture rather than one per repeat, which the projector could not keep up
  * with anyway.
  */
-async function playbackScreen(pb: BothPlayback, title: string, subtitle: string): Promise<number> {
+async function playbackScreen(
+  pb: BothPlayback,
+  title: string,
+  subtitle: string,
+  opts?: { loopRewind?: boolean },
+): Promise<number> {
   const { session } = pb;
   void session.run();
   await session.playBoth();
@@ -433,6 +439,18 @@ async function playbackScreen(pb: BothPlayback, title: string, subtitle: string)
 
     const key = await readKey(80);
     if (session.stopReason) break;
+
+    if (
+      opts?.loopRewind &&
+      !scrub &&
+      !paused &&
+      s &&
+      shouldRewindTimer(s.masterPos, session.durationSec ?? 0)
+    ) {
+      await session.seekBoth(0);
+      await session.playBoth();
+      continue;
+    }
 
     // No key-up event exists: a quiet gap is what "released" looks like.
     if (scrub && now() - scrub.lastAt > COMMIT_AFTER) {
@@ -730,6 +748,93 @@ async function plexMenu(c: Config): Promise<void> {
   else if (choice === 'signout') {
     signOut(c);
     await pause('Signed out', [dim('Plex token removed from config.')]);
+  }
+}
+
+async function testLatency(c: Config): Promise<void> {
+  const ds = await listDisplays();
+  const screen = c.screen ?? (ds.length > 1 ? 1 : 0);
+  const name = ds[screen]?.name;
+  const offset = name ? c.offsets[name] : undefined;
+  const choice = await select(LATENCY_MENU.title, [
+    {
+      label: LATENCY_MENU.sync,
+      value: 'sync',
+      hint: offset !== undefined ? `${name}: ${offset >= 0 ? '+' : ''}${offset}ms` : (name ?? OFFSET_UNSET),
+    },
+    {
+      label: LATENCY_MENU.drift,
+      value: 'drift',
+      hint: '60s timers, saved offset, does not save',
+    },
+    { label: LATENCY_MENU.network, value: 'net', hint: '5 GHz, Kodi, HTTP, AirPlay' },
+    { label: LATENCY_MENU.back, value: 'back' },
+  ], { footer: '↑↓ move · enter select · esc back' });
+  if (choice === null || choice === 'back') return;
+  if (choice === 'sync') return syncDevices(c);
+  if (choice === 'drift') return verifyPlaybackDrift(c);
+  return testNetwork(c);
+}
+
+async function verifyPlaybackDrift(c: Config): Promise<void> {
+  const devices = await deviceGate(c);
+  if (!devices) return;
+  const { host, display } = devices;
+  const applied = driftCheckOffset(c, display.name);
+
+  await pause(LATENCY_MENU.drift, [
+    `  Projector    ${host}`,
+    `  Second screen ${display.name}  (--screen ${display.index})`,
+    `  Offset       ${applied.calibrated
+      ? `${applied.offsetMs >= 0 ? '+' : ''}${applied.offsetMs} ms`
+      : OFFSET_UNSET}`,
+    '',
+    '  Both screens play matching timers with the saved offset and live correction.',
+    '  If the numbers stay together, the current sync is holding.',
+    '  A rewind near 60 seconds is expected and is not drift.',
+    '',
+    dim('  Quit does not change the stored offset.'),
+  ], 'press any key to start');
+
+  const prog = new StepProgress(LATENCY_MENU.drift, [
+    { id: 'clip', label: 'Timer clips' },
+    { id: 'players', label: 'Open on both screens' },
+  ]);
+  prog.start();
+  let pb: BothPlayback | undefined;
+  try {
+    prog.go('clip');
+    const clips = await ensureDriftTimerClips((m) => prog.detail('clip', m));
+    prog.done('clip', 'ready');
+    prog.go('players', 'starting');
+    pb = await startPlayback({
+      file: clips.projector,
+      projectorFile: clips.projector,
+      screenFile: clips.screen,
+      mode: 'both',
+      kodiHost: host,
+      kodiPort: c.kodiPort,
+      kodiUser: c.kodiUser,
+      kodiPass: c.kodiPass,
+      screen: display.index,
+      offsetMs: applied.offsetMs,
+      mirrorHeight: mirrorScaleHeight(c),
+      onProgress: (m) => prog.detail('players', m),
+    });
+    prog.done('players', 'loaded');
+    prog.stop();
+    await playbackScreen(
+      pb,
+      LATENCY_MENU.drift,
+      applied.calibrated
+        ? `${display.name}  ·  offset ${applied.offsetMs >= 0 ? '+' : ''}${applied.offsetMs}ms  ·  matching timers = holding; rewind is not drift`
+        : `${display.name}  ·  ${OFFSET_UNSET}  ·  matching timers = holding; rewind is not drift`,
+      { loopRewind: true },
+    );
+  } catch (e) {
+    prog.stop();
+    if (pb) await pb.cleanup();
+    await pause('Drift check failed', [(e as Error).message]);
   }
 }
 
@@ -1113,11 +1218,10 @@ export async function runApp(): Promise<void> {
           hint: c.plex?.email ?? (c.plex?.token ? 'signed in' : 'sign in first'),
         },
         {
-          label: 'Sync playback devices',
-          value: 'sync',
-          hint: offset !== undefined ? `${name}: ${offset >= 0 ? '+' : ''}${offset}ms` : (name ?? OFFSET_UNSET),
+          label: LATENCY_MENU.title,
+          value: 'latency',
+          hint: offset !== undefined ? `${name}: ${offset >= 0 ? '+' : ''}${offset}ms` : 'sync, drift check, network',
         },
-        { label: 'Test network', value: 'net', hint: '5 GHz, Kodi, HTTP, AirPlay' },
         { label: 'Quit', value: 'quit' },
       ];
 
@@ -1127,8 +1231,7 @@ export async function runApp(): Promise<void> {
       if (choice === null || choice === 'quit') return;
       if (choice === 'play') await playMovie(c);
       else if (choice === 'plex') await plexMenu(c);
-      else if (choice === 'sync') await syncDevices(c);
-      else if (choice === 'net') await testNetwork(c);
+      else if (choice === 'latency') await testLatency(c);
     }
   } finally {
     stopInput();
