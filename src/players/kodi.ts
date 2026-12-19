@@ -145,8 +145,11 @@ export class KodiPlayer implements Player {
     await this.rpc('Player.SetAudioStream', { playerid: await this.id(), stream: index });
   }
 
-  async setSubtitleStream(index: number): Promise<void> {
-    await this.rpc('Player.SetSubtitle', { playerid: await this.id(), subtitle: index });
+  async setSubtitleStream(index: number | 'off'): Promise<void> {
+    const params = index === 'off'
+      ? { playerid: await this.id(), subtitle: 'off' }
+      : { playerid: await this.id(), subtitle: index, enable: true };
+    await this.rpc('Player.SetSubtitle', params);
   }
 
   async open(url: string, startAt = 0): Promise<void> {

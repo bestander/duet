@@ -104,14 +104,16 @@ export async function resolvePlaybackFile(
   return file;
 }
 
+const NO_SUBTITLES = -1;
+
 async function pickTrack(
   title: string,
   tracks: MediaTracks['audio'] | MediaTracks['subtitles'],
   kind: 'audio' | 'subtitle',
-  extra: Array<Item<number | null>> = [],
-): Promise<number | null | undefined> {
+  extra: Array<Item<number>> = [],
+): Promise<number | null> {
   const start = defaultTrackIndex(tracks);
-  const items: Array<Item<number | null>> = [
+  const items: Array<Item<number>> = [
     ...tracks.map((t, i) => ({
       label: describeTrack(t, kind),
       value: i,
@@ -119,8 +121,8 @@ async function pickTrack(
     })),
     ...extra,
   ];
-  const choice = await select(title, items, { start });
-  return choice === null ? null : choice;
+  // select() returns null on cancel, so "None" must use a non-null sentinel.
+  return select(title, items, { start });
 }
 
 export interface ResolvedPlaybackTracks {
@@ -164,13 +166,13 @@ export async function resolvePlaybackTracks(
       'Subtitle track',
       media.subtitles,
       'subtitle',
-      [{ label: 'None', value: null }],
+      [{ label: 'None', value: NO_SUBTITLES }],
     );
     if (subtitle === null) {
       opts.resumeUi?.();
       return null;
     }
-    choice.subtitle = subtitle;
+    choice.subtitle = subtitle === NO_SUBTITLES ? null : subtitle;
   }
   opts.resumeUi?.();
   return { choice, media };

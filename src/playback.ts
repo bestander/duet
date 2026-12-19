@@ -88,17 +88,39 @@ async function applyKodiTracks(
   kodi: KodiPlayer,
   media: MediaTracks | undefined,
   tracks: PlaybackTracks | undefined,
+  say: (msg: string) => void,
 ): Promise<void> {
   if (!media || !tracks) return;
+  // Kodi reports streams only once the demuxer has opened the file; until then
+  // SetAudioStream fails with -32100. Wait briefly, and never let a track
+  // preference abort playback.
+  const waitFor = async <T>(get: () => Promise<T[]>): Promise<T[]> => {
+    const deadline = Date.now() + 10000;
+    for (;;) {
+      const list = await get().catch(() => [] as T[]);
+      if (list.length > 0 || Date.now() > deadline) return list;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  };
   if (tracks.audio !== undefined) {
-    const streams = await kodi.getAudioStreams();
-    await kodi.setAudioStream(kodiStreamIndex(media.audio, tracks.audio, streams));
+    try {
+      const streams = await waitFor(() => kodi.getAudioStreams());
+      if (streams.length > 1) await kodi.setAudioStream(kodiStreamIndex(media.audio, tracks.audio, streams));
+    } catch (e) {
+      say(`Could not switch Kodi audio track (${(e as Error).message}); using default`);
+    }
   }
   if (tracks.subtitle !== undefined) {
-    if (tracks.subtitle === null) await kodi.setSubtitleStream(-1);
-    else {
-      const streams = await kodi.getSubtitleStreams();
-      await kodi.setSubtitleStream(kodiStreamIndex(media.subtitles, tracks.subtitle, streams));
+    try {
+      if (tracks.subtitle === null) await kodi.setSubtitleStream('off');
+      else {
+        const streams = await waitFor(() => kodi.getSubtitleStreams());
+        if (streams.length > 0) {
+          await kodi.setSubtitleStream(kodiStreamIndex(media.subtitles, tracks.subtitle, streams));
+        }
+      }
+    } catch (e) {
+      say(`Could not set Kodi subtitles (${(e as Error).message})`);
     }
   }
 }
@@ -164,7 +186,7 @@ export async function startPlayback(o: PlaybackOptions): Promise<Playback> {
 
   say('Opening on the projector ...');
   await kodi.open(server.url, o.startAt ?? 0);
-  await applyKodiTracks(kodi, media, o.tracks);
+  await applyKodiTracks(kodi, media, o.tracks, say);
   await kodi.pause();
 
   if (mode === 'projector') {
