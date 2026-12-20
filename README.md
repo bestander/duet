@@ -93,6 +93,42 @@ npm run duet -- probe --kodi 192.168.1.74
 
 `discover` sweeps the subnet and cross-checks Bonjour names. `probe` confirms Kodi answers JSON-RPC and reports its version. The saved address in config is verified on each run — a stale IP from another network is dropped automatically.
 
+### Optional: debloat the projector
+
+Bloat apps were removed over ADB **for the main user only** (`pm uninstall --user 0`), and the home screen was switched from Google TV to [Projectivy Launcher](https://play.google.com/store/apps/details?id=com.spocky.projengmenu). Nothing was deleted from the system image, so everything can be restored. Requires *Developer options → USB/network debugging* on the projector and `brew install android-platform-tools`.
+
+```bash
+adb connect <projector-ip>:5555
+```
+
+Removed packages:
+
+```
+com.sling com.google.android.videos com.google.android.youtube.tvmusic
+com.google.android.play.games com.cltv.fast fusion.android.tv.demo
+com.google.android.tvrecommendations com.google.android.feedback
+com.android.tv.feedbackconsent com.zhixin.logservice.nebula
+com.alphainventor.filemanager nextapp.fx com.nebula.fileexplorerpro
+com.internet.tvbrowser
+```
+
+**Restore the Google TV home screen:**
+
+```bash
+adb shell pm enable com.google.android.tvlauncher
+adb shell cmd package set-home-activity com.google.android.tvlauncher/.MainActivity
+```
+
+Optionally uninstall Projectivy afterwards: `adb shell pm uninstall com.spocky.projengmenu`.
+
+**Restore a removed app** (any package from the list above):
+
+```bash
+adb shell cmd package install-existing <package>
+```
+
+A factory reset (Settings → Device Preferences → Reset) restores everything at once.
+
 ---
 
 ## Second screen setup (AirPlay)
@@ -296,6 +332,22 @@ npm run duet -- play <file> --kodi <host> --screen 1 --airplay-stats
 - **play --airplay-stats** — both paths contending on the radio during a real session
 
 If all counters are zero, slow pans may show 3:2 pulldown judder (23.976 fps on a 60 Hz panel) — inherent to the display, not dropped frames.
+
+### 3:2 judder: what was tried (and rejected)
+
+The Apple TV AirPlay display is fixed at 60 Hz, so 24 fps film shows frames for 3,2,3,2 refreshes and pans judder. Attempts to smooth it on the second screen, all measured on a 1080p HEVC 10-bit file at 540p on an M1 Max (Dec 2026):
+
+| Approach | Standalone | In sync | Verdict |
+|---|---|---|---|
+| ffmpeg `framerate=fps=60` blend (`--vf`, needs `--hwdec=videotoolbox-copy`) | 60 fps, 0 drops, ~40–90% of one core | At speed 1.002 drops ~1 blended frame / 5 s; the controller changes rate ~4–12×/s, so visible jumps | Worse than judder |
+| Blend + "loose sync" (hold exactly 1×, correct at ±0.5% only past ±35 ms, hysteresis to 5 ms) | — | Simulated fine (>85% of time at 1×), but in a real session looked worse than plain judder | Worse |
+| mpv `--interpolation --tscale=oversample` with `--video-sync=display-vdrop` | No drops | Does not follow commanded `speed` (1.002 → 0.995 measured), breaks rate control; delayed frames | Unusable |
+| Same with `display-resample` / `display-desync` | — | Ignores `speed` (see note at `--video-sync` in `src/players/mpv.ts`) | Unusable |
+| `minterpolate` / SVP motion interpolation | — | Not real-time for HEVC 10-bit in software | Not tried |
+
+Why it fails: on a 60 Hz panel a 60 fps stream has no slack, so any rate correction ≠ 1× must skip or repeat a whole (blended) frame. Plain 24 fps absorbs the same corrections inside the 3:2 cadence invisibly. In real sessions the commanded rate is exactly 1× only 0–9% of the time.
+
+The real fix is a second display that can run at 24/48 Hz (HDMI, or a receiver with match-frame-rate), not more processing.
 
 ---
 
